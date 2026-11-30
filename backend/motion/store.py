@@ -78,7 +78,7 @@ THEMES = ("plain", "paper")
 PAPER_STAGE = (1600, 900)  # the daily films' design units (16:9), exported at 1080p or 4K
 MOTION_STYLES = ("snappy", "smooth")
 MAX_SCENES = 120
-MAX_TOTAL_SECONDS = 45 * 60.0
+MAX_TOTAL_SECONDS = 90 * 60.0  # one-hour lectures (a mock interview) with room for the 150 percent band
 LEAD_SECONDS = 0.75  # the page change, before the voice starts
 LEAD_CUT_SECONDS = 0.3
 TAIL_SECONDS = 0.6  # a breath after the last word
@@ -977,8 +977,55 @@ class Store:
             return PAPER_STAGE
         return ASPECTS[p["aspect"]]
 
-    def voice_of(self, p: dict) -> dict:
-        return p.get("voice") or vc.VOICE
+    def voice_of(self, p: dict, s: dict | None = None) -> dict:
+        """The voice a scene is read in: the project's narrator voice, or, for a scene with a speaker, that
+        speaker's voice (voice.speaker_voice). A speaker without a voice yet gets a stand-in id, so its scenes
+        never look voiced by a narrator clip of the same words; the voice job asks for the voice first."""
+        base = p.get("voice") or vc.VOICE
+        speaker = (s or {}).get("speaker") or ""
+        v = vc.speaker_voice(base, p.get("voices"), speaker)
+        return v if v is not None else {**base, "id": f"no-voice-yet-{speaker}", "name": speaker, "missing": True}
+
+    def speakers(self, p: dict) -> list[dict]:
+        """Who speaks in this video besides the narrator: [{id, label, scenes, voice}] in order of first line,
+        voice None until the user picks one (Voice > Speakers)."""
+        people = kitdata.cast_people()
+        out: dict[str, dict] = {}
+        for s in p["scenes"]:
+            for sp in self.scene_speakers(s):
+                row = out.setdefault(sp, {"id": sp, "label": (people.get(sp) or {}).get("label") or sp.capitalize(), "scenes": 0,
+                                          "voice": ((p.get("voices") or {}).get(sp) or None)})
+                row["scenes"] += 1
+        return list(out.values())
+
+    def set_voices(self, pid: str, voices: dict) -> dict:
+        """The speakers' voices: {speaker: {id, name}}; an empty id removes that speaker's voice. Scenes in a
+        changed voice need their audio again (their clip hash changes)."""
+        if not isinstance(voices, dict):
+            raise StoreError("voices must be an object: {speaker: {id, name}}")
+        with self.lock(pid):
+            p = self.get_project(pid)
+            current = dict(p.get("voices") or {})
+            for speaker, v in voices.items():
+                sp = self._speaker(speaker)
+                if not sp:
+                    raise StoreError("The narrator's voice is the video's own voice, not a speaker's.")
+                vid = str(v.get("id") or "").strip() if isinstance(v, dict) else ""
+                if not vid:
+                    current.pop(sp, None)
+                    continue
+                if not vc.VOICE_ID_RE.match(vid):
+                    raise StoreError(f'"{vid}" is not an ElevenLabs voice id (8-40 letters and digits).')
+                current[sp] = {"id": vid, "name": str(v.get("name") or sp)[:60]}
+            p["voices"] = current
+            return self._save(pid, p)
+
+    @staticmethod
+    def _speaker(value) -> str:
+        try:
+            return vc.clean_speaker(value)
+        except ValueError as err:
+            raise StoreError(str(err)) from err
 
     def timing(self, pid: str, p: dict, s: dict) -> dict:
         """How a scene's narration sits in time: where the voice starts (lead), how long it speaks, whether the
@@ -987,12 +1034,18 @@ class Store:
         lead = LEAD_SECONDS if s.get("transition", "fade") != "cut" else LEAD_CUT_SECONDS
         if not narration.strip() or s.get("kind") == "endscreen":
             return {"narrated": False, "lead": lead, "speech": 0.0, "voiced": False, "stale": False, "hash": None, "cues": [lead], "words": 0, "chars": 0}
-        text, offsets = vc.spoken(narration, p.get("pronunciations") or [])
-        h = vc.clip_hash(text, self.voice_of(p))
+        table = p.get("pronunciations") or []
+        text, offsets = vc.spoken(narration, table)
+        parts = self.spoken_turns(s, table, text)
+        if len(parts) > 1:
+            # several voices in one scene (<as meera/>): each turn in its speaker's voice, joined with pauses
+            h = vc.turns_hash([(self.voice_of(p, {"speaker": sp}), t) for sp, t in parts])
+        else:
+            h = vc.clip_hash(text, self.voice_of(p, {**s, "speaker": parts[0][0] if parts else s.get("speaker", "")}))
         clip = vc.load_clip(self._dir(pid) / "voice", h) if (s.get("voice") or {}).get("hash") == h else None
-        speech = clip["seconds"] if clip else vc.estimate_seconds(text)
+        speech = clip["seconds"] if clip else vc.estimate_seconds(text) + vc.TURN_GAP * max(0, len(parts) - 1)
         cues = [lead] + [round(lead + t, 3) for t in vc.cue_times(text, offsets, speech, clip["charTimes"] if clip else None)]
-        return {
+        out = {
             "narrated": True,
             "lead": lead,
             "speech": round(speech, 3),
@@ -1004,6 +1057,35 @@ class Store:
             "chars": len(text),
             "spoken": text,
         }
+        if len(parts) > 1:
+            out["turns"] = [list(x) for x in parts]
+        return out
+
+    @staticmethod
+    def spoken_turns(s: dict, table: list[dict], text: str) -> list[tuple[str, str]]:
+        """The scene's turns [(speaker, spoken text)]; a mark that isn't a cast id leaves the scene one turn (the
+        narration check reports it). When the turns don't join back into the scene's spoken text exactly (a
+        pronunciation across a voice change), the scene is one turn too, so cues never drift."""
+        try:
+            parts = vc.spoken_turns(s.get("narration") or "", table, s.get("speaker") or "")
+        except ValueError:
+            return [(s.get("speaker") or "", text)]
+        if len(parts) > 1 and " ".join(t for _, t in parts) != text:
+            return [(parts[0][0], text)]
+        return parts
+
+    @staticmethod
+    def scene_speakers(s: dict) -> list[str]:
+        """Everyone who speaks in a scene besides the narrator, in order (the scene's speaker and its voice changes)."""
+        try:
+            parts = vc.turns(s.get("narration") or "", s.get("speaker") or "")
+        except ValueError:
+            parts = [(s.get("speaker") or "", s.get("narration") or "")]
+        seen: list[str] = []
+        for sp, _ in parts:
+            if sp and sp not in seen:
+                seen.append(sp)
+        return seen
 
     def _derive(self, pid: str, p: dict) -> None:
         """Narrated scenes take their length from the speech (snapped to whole frames)."""
@@ -1187,6 +1269,7 @@ class Store:
                     "label": str(raw.get("label", prev.get("label", "")) or "")[:80],
                     "part": str(raw.get("part", prev.get("part", "")) or "")[:60],
                     "narration": narration,
+                    "speaker": self._speaker(raw["speaker"]) if "speaker" in raw else prev.get("speaker", ""),
                     "byUser": own,
                 }
                 new_list.append(entry)
@@ -1258,6 +1341,8 @@ class Store:
             for key in ("narration", "label", "part"):
                 if text and isinstance(text.get(key), str):
                     s[key] = text[key][:6000 if key == "narration" else 80]
+            if text and isinstance(text.get("speaker"), str):
+                s["speaker"] = self._speaker(text["speaker"])
             if isinstance(levers, list):
                 s["levers"] = _clean_levers(levers)
             if name:
@@ -1357,6 +1442,8 @@ class Store:
             for key, limit in (("label", 80), ("part", 60)):
                 if key in fields:
                     s[key] = str(fields[key] or "")[:limit]
+            if "speaker" in fields:
+                s["speaker"] = self._speaker(fields["speaker"])
             if "hold" in fields:
                 s["hold"] = round(max(0.0, min(30.0, float(fields["hold"] or 0))), 2)
             if "duration" in fields:
@@ -1419,6 +1506,8 @@ class Store:
                 for key, limit in (("label", 80), ("part", 60)):
                     if isinstance(e.get(key), str):
                         s[key] = e[key][:limit]
+                if isinstance(e.get("speaker"), str):
+                    s["speaker"] = self._speaker(e["speaker"])
                 s["rev"] = int(s.get("rev", 0)) + 1
                 for w in vc.check_narration(s.get("narration", "")):
                     notes.append(f"{s['id']}: {w}")
@@ -1754,7 +1843,20 @@ class Store:
             head = f"### {i}. {s['name']} ({fmt_clock(start)}, {s['duration']:.1f} s)" + (f" - label: {s['label']}" if s.get("label") else "")
             lines += ["", head + (" - your words" if s.get("byUser") else "")]
             if s.get("narration"):
-                lines.append(vc.CUE_RE.sub(" <cue/> ", s["narration"]).replace("  ", " ").strip())
+                people = kitdata.cast_people()
+                name = lambda sp: (people.get(sp) or {}).get("label") or sp.capitalize()
+                try:
+                    parts = vc.turns(s["narration"], s.get("speaker") or "")
+                except ValueError:
+                    parts = [(s.get("speaker") or "", s["narration"])]
+                many = len(parts) > 1
+                for sp, part in parts:
+                    said = vc.CUE_RE.sub(" <cue/> ", part).replace("  ", " ").strip()
+                    if sp:
+                        said = f"**{name(sp)}:** {said}"
+                    elif many:
+                        said = f"**Narrator:** {said}"
+                    lines.append(said)
             elif s.get("kind") == "endscreen":
                 lines.append("(end screen)")
             start += s["duration"]
@@ -2460,8 +2562,11 @@ class Store:
             if state in ("none", "changed"):
                 chars_needed += t["chars"]
             rows.append({"id": s["id"], "name": s["name"], "state": state, "words": t["words"], "chars": t["chars"], "seconds": t["speech"]})
+        speakers = self.speakers(p)
         return {
             "voice": {k: self.voice_of(p)[k] for k in ("id", "name", "model")},
+            "speakers": speakers,
+            "missingSpeakers": [x["id"] for x in speakers if not (x["voice"] or {}).get("id")],
             "scenes": rows,
             "charsNeeded": chars_needed,
             "voiced": sum(1 for r in rows if r["state"] == "voiced"),
@@ -2572,6 +2677,10 @@ class Store:
         vs = self.voice_status(pid)
         voice = self.voice_of(p)
         lines.append(f'voice: {voice["name"]} on {voice["model"]}; {vs["voiced"]} of {vs["total"]} narrated scenes voiced (the user makes the audio with Generate voice)')
+        if vs["speakers"]:
+            lines.append("speakers (scenes read in a person's own voice): " + "; ".join(
+                f'{x["id"]} ({x["scenes"]} scenes, ' + (f'voice {x["voice"]["name"]}' if (x["voice"] or {}).get("id") else "no voice yet: the user picks it in Voice > Speakers") + ")"
+                for x in vs["speakers"]))
         if p.get("pronunciations"):
             lines.append("pronunciations: " + "; ".join(f'{e["written"]} -> {e["spoken"]}' for e in p["pronunciations"][:60]))
         docs = self.list_docs(pid)
@@ -2651,6 +2760,9 @@ class Store:
                     extra.append(f'part "{s["part"]}"')
                 if s.get("label"):
                     extra.append(f'label "{s["label"]}"')
+                who = self.scene_speakers(s)
+                if who:
+                    extra.append("spoken by " + " and ".join(who))
                 if t["narrated"]:
                     extra.append(f'{t["words"]} words, {vc.count_cues(s["narration"])} cues, ' + ("voiced" if t["voiced"] else "voice changed" if t["stale"] else "estimated timing"))
                 if s.get("byUser"):

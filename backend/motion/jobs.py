@@ -31,14 +31,21 @@ _track_lock = threading.Lock()
 
 
 def narration_track(store: Store, pid: str, ffmpeg_dir: str | None) -> Path | None:
-    """The whole narration as one file, each voiced scene's clip at its start (built once per layout)."""
-    plan = store.narration_plan(pid)
-    if not plan["clips"]:
-        return None
-    if not ffmpeg_dir:
-        raise StoreError("FFmpeg was not found, so the narration track can't be built.", 503)
-    out = store.renders_dir(pid) / f"narration-{plan['hash']}.m4a"
+    """The whole narration as one file, each voiced scene's clip at its start (built once per layout).
+
+    The layout is read only once this request holds the lock, never when it arrives. While voice is being
+    made, the preview asks for a new track after every voiced scene, and those requests wait here behind the
+    build in progress. Had each kept the layout it arrived with, each would build its own out-of-date track in
+    turn (on a long video, a whole-video build of half a minute or more each, an hour of them after 80 scenes),
+    and the track the page wants would come last, so the preview stayed silent. Read late, the first one
+    builds the current track and the rest find it made."""
     with _track_lock:
+        plan = store.narration_plan(pid)
+        if not plan["clips"]:
+            return None
+        if not ffmpeg_dir:
+            raise StoreError("FFmpeg was not found, so the narration track can't be built.", 503)
+        out = store.renders_dir(pid) / f"narration-{plan['hash']}.m4a"
         if not out.exists():
             vc.build_track(out, plan["clips"], plan["total"], ffmpeg_dir)
             for old in store.renders_dir(pid).glob("narration-*.m4a"):
@@ -129,6 +136,14 @@ class VoiceJobs:
                 f"{', '.join(waiting[:12])} still {'has a place' if len(waiting) == 1 else 'have places'} for your own words ([[you: ...]]). "
                 "Write them in (Script > Your words), then generate the voice."
             )
+        # a speaker without a voice would be read in the wrong one (or not at all): ask for it first
+        todo_ids = {r["id"] for r in todo}
+        speaking = {sp for s in p["scenes"] if s["id"] in todo_ids for sp in self.store.scene_speakers(s)}
+        missing = [x for x in status.get("speakers") or [] if not (x["voice"] or {}).get("id") and x["id"] in speaking]
+        if missing:
+            labels = [x["label"] for x in missing]
+            names = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
+            raise StoreError(f"{names} {'has' if len(missing) == 1 else 'have'} no voice yet: pick {'one' if len(missing) == 1 else 'theirs'} under Voice > Speakers, then generate the voice.")
         needs_api = any(r["state"] in ("none", "changed") for r in todo)
         if needs_api and not vc.api_key():
             raise StoreError("No ElevenLabs key: put ELEVENLABS_API_KEY=... in backend\\.env, then restart the app.", 503)
@@ -176,7 +191,15 @@ class VoiceJobs:
                 folder = self.store.voice_dir(pid)
                 # this video's clip, or the same words already voiced for another video: free either way
                 if self.store.find_clip(pid, t["hash"]) is None:
-                    audio, times = vc.synthesize(t["spoken"], self.store.voice_of(p))
+                    if t.get("turns"):
+                        # a scene in several voices: each turn in its speaker's voice, then one clip with pauses
+                        clips = []
+                        for sp, text in t["turns"]:
+                            a, tm = vc.synthesize(text, self.store.voice_of(p, {"speaker": sp}))
+                            clips.append((a, tm, text))
+                        audio, times = vc.join_turns(clips, self.find_ffmpeg())
+                    else:
+                        audio, times = vc.synthesize(t["spoken"], self.store.voice_of(p, s))
                     vc.save_clip(folder, t["hash"], t["spoken"], audio, times, self.find_ffmpeg())
                     self.store.share_clip(pid, t["hash"])
                     chars += len(t["spoken"])

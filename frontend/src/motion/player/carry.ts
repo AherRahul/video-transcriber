@@ -71,6 +71,17 @@ export function snapCarries(cam: HTMLElement, stageW: number): Map<string, Carry
   return out;
 }
 
+/** A backstop for a snapshot taken without a layout (every box 0 x 0; the preview now waits for one): measures
+ *  the new page's element again, at its page change, so the copy's size never comes from dividing by nothing. */
+export function remeasureIfEmpty(item: CarryItem, cam: HTMLElement, stageW: number) {
+  const { snap } = item;
+  if (snap.rest.w >= 1 && snap.rest.h >= 1 && snap.layout.w >= 1 && snap.layout.h >= 1) return;
+  snap.layout = layoutBox(snap.el, cam, stageW);
+  snap.rest = restBox(snap.el, cam, stageW);
+  item.wrap.style.width = `${snap.layout.w}px`;
+  item.wrap.style.height = `${snap.layout.h}px`;
+}
+
 /** The overlay for one page change: its own host above the pages (and the tear's edge), under the frame. */
 export function carryLayer(stage: HTMLElement, css: string, width: number, height: number, pairs: { snap: CarrySnap; old: HTMLElement }[]): CarryLayer {
   const host = document.createElement("div");

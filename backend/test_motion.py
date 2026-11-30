@@ -83,7 +83,7 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(StoreError):
             self.store.write_storyboard(self.pid, [{"id": "Bad Id", "duration": 2}])
         with self.assertRaises(StoreError):
-            self.store.write_storyboard(self.pid, [{"id": f"s{i}", "duration": 60} for i in range(46)])  # 46 min > 45 min
+            self.store.write_storyboard(self.pid, [{"id": f"s{i}", "duration": 60} for i in range(91)])  # 91 min > 90 min
 
     def test_patch_all_or_nothing(self):
         self.store.write_scene(self.pid, "s1", SCENE, {"title": "Hi"})
@@ -281,7 +281,7 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(store_mod.parse_source(srt), [{"t": 1.0, "text": "Hello there and welcome"}, {"t": 65.0, "text": "Second cue"}])
         self.assertEqual(store_mod.parse_source("1:02:03 Late in a long talk\nstill talking")[0], {"t": 3723.0, "text": "Late in a long talk still talking"})
         self.assertEqual(store_mod.clean_plan({**PLAN, "shape": "Story"}), {**PLAN, "minutes": 6.0})
-        for bad in ({**PLAN, "shape": "listicle"}, {**PLAN, "why": ""}, {**PLAN, "minutes": "long"}, {**PLAN, "minutes": 90}, "story"):
+        for bad in ({**PLAN, "shape": "listicle"}, {**PLAN, "why": ""}, {**PLAN, "minutes": "long"}, {**PLAN, "minutes": 91}, "story"):
             with self.assertRaises(StoreError):
                 store_mod.clean_plan(bad)
 
@@ -1196,7 +1196,7 @@ class HubTests(unittest.TestCase):
 
         self.assertTrue(all("type" not in t for t in ALL_TOOLS))  # no server tools (no hidden sandbox)
         self.assertEqual({t["name"] for t in ALL_TOOLS} - set(TOOL_LABELS), set())
-        self.assertIn("at most 120 scenes and 45 minutes", SYSTEM_PROMPT)
+        self.assertIn("at most 120 scenes and 90 minutes", SYSTEM_PROMPT)
 
 
 # ── the chat loop, with a stand-in for Claude ──
@@ -2251,6 +2251,267 @@ class PublishingPromptTests(unittest.TestCase):
         for tool in ("write_storyboard", "write_script", "write_scene"):
             self.assertIn("replaceOwnWords", by_name[tool])
             self.assertNotIn("sourceSkips", by_name[tool])
+
+
+# ── speakers: scenes read by a person in the story, in their own voice ──
+
+ARJUN_VOICE = "ArjunVoiceId0001"
+MEERA_VOICE = "MeeraVoiceId0002"
+
+
+class SpeakerTests(unittest.TestCase):
+    """A dialogue (an interview): each scene has a speaker, each speaker their own ElevenLabs voice."""
+
+    def setUp(self):
+        self.store = new_store()
+        self.hub = Hub(self.store)
+        self.pid = self.store.create_project("Interview", "16:9", "algoinsight-paper")["id"]
+        self.store.write_storyboard(self.pid, [
+            {"id": "intro", "name": "Intro", "idea": "x", "transition": "fade", "narration": "Here is the interview."},
+            {"id": "q1", "name": "Ask", "idea": "x", "transition": "cut", "speaker": "Arjun", "narration": "Design a calling app."},
+            {"id": "a1", "name": "Answer", "idea": "x", "transition": "cut", "speaker": "meera", "narration": "One to one first, or groups too?"},
+            {"id": "q2", "name": "Bounce", "idea": "x", "transition": "cut", "speaker": "arjun", "narration": "What do you think?"},
+        ])
+
+    def scene(self, sid):
+        p = self.store.get_project(self.pid)
+        return p, next(s for s in p["scenes"] if s["id"] == sid)
+
+    def test_a_speaker_is_a_cast_id_or_the_narrator(self):
+        self.assertEqual(vc.clean_speaker("Arjun"), "arjun")
+        for narrator in ("", None, "narrator", "None"):
+            self.assertEqual(vc.clean_speaker(narrator), "")
+        for bad in ("Arjun Mehta", "<b>", "9lives"):
+            with self.assertRaises(ValueError):
+                vc.clean_speaker(bad)
+        own = lambda p: [s for s in p["scenes"] if s.get("kind", "scene") == "scene"]  # not the end screen
+        p = self.store.get_project(self.pid)
+        self.assertEqual([s.get("speaker") for s in own(p)], ["", "arjun", "meera", "arjun"])
+        with self.assertRaises(StoreError):
+            self.store.write_script(self.pid, [{"id": "q1", "speaker": "two words"}])
+        # write_script changes it; leaving the field out keeps it
+        self.store.write_script(self.pid, [{"id": "q2", "speaker": "narrator"}, {"id": "a1", "narration": "One to one first?"}])
+        p = self.store.get_project(self.pid)
+        self.assertEqual({s["id"]: s.get("speaker") for s in own(p)}, {"intro": "", "q1": "arjun", "a1": "meera", "q2": ""})
+
+    def test_each_speaker_is_voiced_in_their_own_voice(self):
+        p, intro = self.scene("intro")
+        _, q1 = self.scene("q1")
+        narrator = self.store.voice_of(p, intro)
+        self.assertEqual(narrator["id"], vc.VOICE["id"])
+        # no voice for Arjun yet: a stand-in, never the narrator's (a narrator clip of the same words isn't his)
+        self.assertTrue(self.store.voice_of(p, q1).get("missing"))
+        self.assertNotEqual(self.store.voice_of(p, q1)["id"], narrator["id"])
+        before = self.store.timing(self.pid, p, q1)["hash"]
+        status = self.store.voice_status(self.pid)
+        self.assertEqual([(x["id"], x["label"], x["scenes"]) for x in status["speakers"]], [("arjun", "Arjun", 2), ("meera", "Meera", 1)])
+        self.assertEqual(status["missingSpeakers"], ["arjun", "meera"])
+        # the user picks the voices: the model and the read stay the narrator's
+        self.store.set_voices(self.pid, {"arjun": {"id": ARJUN_VOICE, "name": "Deep calm"}, "meera": {"id": MEERA_VOICE, "name": "Bright"}})
+        p, q1 = self.scene("q1")
+        v = self.store.voice_of(p, q1)
+        self.assertEqual((v["id"], v["name"], v["model"], v["settings"]), (ARJUN_VOICE, "Deep calm", vc.VOICE["model"], vc.VOICE["settings"]))
+        after = self.store.timing(self.pid, p, q1)["hash"]
+        self.assertNotEqual(before, after)  # a new voice is new audio
+        self.assertEqual(self.store.voice_status(self.pid)["missingSpeakers"], [])
+        # the same words in two voices are two clips
+        self.assertNotEqual(vc.clip_hash("Design a calling app.", v), vc.clip_hash("Design a calling app.", narrator))
+        # an empty id takes a voice away; a made-up id is refused
+        self.store.set_voices(self.pid, {"meera": {"id": ""}})
+        self.assertEqual(self.store.voice_status(self.pid)["missingSpeakers"], ["meera"])
+        for bad in ({"meera": {"id": "not an id!"}}, {"narrator": {"id": MEERA_VOICE}}, {"Two Words": {"id": MEERA_VOICE}}):
+            with self.assertRaises(StoreError):
+                self.store.set_voices(self.pid, bad)
+
+    def test_no_audio_until_every_speaker_has_a_voice(self):
+        from motion.jobs import VoiceJobs
+
+        self.store.set_voices(self.pid, {"arjun": {"id": ARJUN_VOICE}})
+        with self.assertRaises(StoreError) as refused:
+            VoiceJobs(self.store, self.hub, lambda: None).start(self.pid)
+        self.assertIn("Meera has no voice yet", str(refused.exception))
+        self.assertIn("Voice > Speakers", str(refused.exception))
+        # only the scenes asked for count: the narrator's own scene can be voiced on its own
+        with mock.patch.object(vc, "api_key", return_value=None):
+            with self.assertRaises(StoreError) as refused:
+                VoiceJobs(self.store, self.hub, lambda: None).start(self.pid, ["intro"])
+        self.assertIn("No ElevenLabs key", str(refused.exception))  # past the speaker check
+
+    def test_the_script_and_claude_see_who_speaks(self):
+        md = self.store.script_markdown(self.pid)
+        self.assertIn("**Arjun:** Design a calling app.", md)
+        self.assertIn("**Meera:** One to one first, or groups too?", md)
+        self.assertIn("Here is the interview.", md)
+        self.assertNotIn("**Narrator", md)
+        summary = self.store.state_summary(self.pid)
+        self.assertIn("spoken by arjun", summary)
+        self.assertIn("speakers (scenes read in a person's own voice): arjun (2 scenes, no voice yet", summary)
+        from motion.prompts import SYSTEM_PROMPT, TOOLS
+
+        by_name = {t["name"]: t["input_schema"]["properties"] for t in TOOLS}
+        self.assertIn("speaker", by_name["write_storyboard"]["scenes"]["items"]["properties"])
+        self.assertIn("speaker", by_name["write_script"]["scenes"]["items"]["properties"])
+        self.assertIn("speaker", by_name["write_scene"])
+        self.assertIn("A dialogue (an interview", SYSTEM_PROMPT)
+
+    def test_claude_and_the_page_set_a_speaker(self):
+        agent = ag.Agent(self.store, renderer=None, hub=self.hub, exports=None)
+        agent._tool(self.pid, "write_script", {"scenes": [{"id": "intro", "speaker": "meera"}]})
+        self.assertEqual(self.scene("intro")[1]["speaker"], "meera")
+        rev = self.scene("q1")[1].get("rev", 0)
+        self.store.edit_scene(self.pid, "q1", {"speaker": ""}, rev)
+        self.assertEqual(self.scene("q1")[1]["speaker"], "")
+
+
+EXCHANGE = "Design a calling app. <as meera/><cue/> One to one first, <cue/> or groups too? <as arjun/><cue/> What do you think?"
+
+
+class TurnTests(unittest.TestCase):
+    """Voice changes inside one scene (<as meera/>): a whole exchange on one page, each turn in its own voice."""
+
+    def setUp(self):
+        self.store = new_store()
+        self.hub = Hub(self.store)
+        self.pid = self.store.create_project("Exchange", "16:9", "algoinsight-paper")["id"]
+        self.store.write_storyboard(self.pid, [
+            {"id": "plain", "name": "Plain", "idea": "x", "transition": "fade", "narration": "An LLM reads the question first. <cue/> Then it answers."},
+            {"id": "ex", "name": "Exchange", "idea": "x", "transition": "cut", "speaker": "arjun", "narration": EXCHANGE},
+        ])
+        self.store.set_voices(self.pid, {"arjun": {"id": ARJUN_VOICE, "name": "Calm"}, "meera": {"id": MEERA_VOICE, "name": "Bright"}})
+
+    def timing(self, sid):
+        p = self.store.get_project(self.pid)
+        s = next(x for x in p["scenes"] if x["id"] == sid)
+        return self.store.timing(self.pid, p, s)
+
+    def test_turns_split_where_the_voice_changes(self):
+        self.assertEqual([sp for sp, _ in vc.turns(EXCHANGE, "arjun")], ["arjun", "meera", "arjun"])
+        # marks with nothing said between them, and the same voice twice in a row, make one turn
+        self.assertEqual([sp for sp, _ in vc.turns("<as meera/><as arjun/>Hello. <as arjun/><cue/>Again.", "")], ["arjun"])
+        self.assertEqual([sp for sp, _ in vc.turns("Plain words.", "")], [""])
+        self.assertEqual([sp for sp, _ in vc.turns("Ask. <as narrator/> Back to me.", "arjun")], ["arjun", ""])
+        with self.assertRaises(ValueError):
+            vc.turns("Ask. <as two words/> no.", "")
+        # the turns joined are exactly the scene's spoken text, so cues and captions don't move
+        table = self.store.get_project(self.pid)["pronunciations"]
+        text, _ = vc.spoken(EXCHANGE, table)
+        self.assertEqual(" ".join(t for _, t in vc.spoken_turns(EXCHANGE, table, "arjun")), text)
+        self.assertNotIn("as meera", text)
+        self.assertEqual(vc.caption_text(EXCHANGE), "Design a calling app. One to one first, or groups too? What do you think?")
+        self.assertEqual(vc.check_narration(EXCHANGE), [])  # a mark isn't a symbol in the words
+        self.assertIn("needs a cast id", " ".join(vc.check_narration("Hi. <as Two Words/> no.")))
+
+    def test_narration_without_marks_keeps_its_clip(self):
+        # the same hash as before voice changes existed: no video's audio goes stale
+        p = self.store.get_project(self.pid)
+        t = self.timing("plain")
+        self.assertEqual(t["hash"], vc.clip_hash(t["spoken"], p.get("voice") or vc.VOICE))
+        self.assertNotIn("turns", t)
+
+    def test_an_exchange_is_one_scene_in_several_voices(self):
+        t = self.timing("ex")
+        self.assertEqual([sp for sp, _ in t["turns"]], ["arjun", "meera", "arjun"])
+        p = self.store.get_project(self.pid)
+        voices = [self.store.voice_of(p, {"speaker": sp})["id"] for sp, _ in t["turns"]]
+        self.assertEqual(voices, [ARJUN_VOICE, MEERA_VOICE, ARJUN_VOICE])
+        self.assertEqual(t["hash"], vc.turns_hash([(self.store.voice_of(p, {"speaker": sp}), x) for sp, x in t["turns"]]))
+        # the estimate counts the pauses between speakers
+        self.assertAlmostEqual(t["speech"], vc.estimate_seconds(t["spoken"]) + 2 * vc.TURN_GAP, places=2)
+        self.assertEqual(len(t["cues"]), 4)
+        # who speaks: the scene's speaker and every voice change
+        status = self.store.voice_status(self.pid)
+        self.assertEqual({x["id"]: x["scenes"] for x in status["speakers"]}, {"arjun": 1, "meera": 1})
+        self.assertIn("spoken by arjun and meera", self.store.state_summary(self.pid))
+        md = self.store.script_markdown(self.pid)
+        self.assertIn("**Arjun:** Design a calling app.", md)
+        self.assertIn("**Meera:** <cue/> One to one first, <cue/> or groups too?", md)
+        # a speaker heard only after a voice change still needs a voice before any audio
+        self.store.set_voices(self.pid, {"meera": {"id": ""}})
+        self.assertEqual(self.store.voice_status(self.pid)["missingSpeakers"], ["meera"])
+        from motion.jobs import VoiceJobs
+
+        with self.assertRaises(StoreError) as refused:
+            VoiceJobs(self.store, self.hub, lambda: None).start(self.pid, ["ex"])
+        self.assertIn("Meera has no voice yet", str(refused.exception))
+
+    @unittest.skipUnless(_ffmpeg(), "FFmpeg is not installed")
+    def test_the_turns_are_joined_into_one_clip(self):
+        import subprocess
+
+        import transcriber as tr
+        from motion.jobs import VoiceJobs
+
+        ffmpeg_dir = tr.find_ffmpeg()
+        calls = []
+
+        def fake_tts(text, voice=None, timeout=180):
+            """a tone as long as the words, with every character's time (like ElevenLabs' alignment)"""
+            calls.append((voice["id"], text))
+            seconds = round(0.05 * len(text) + 0.2, 2)
+            mp3 = subprocess.run([_ffmpeg(), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}",
+                                  "-ac", "1", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3", "-"], capture_output=True, check=True).stdout
+            return mp3, [round(0.05 * i, 3) for i in range(len(text))]
+
+        jobs = VoiceJobs(self.store, self.hub, lambda: ffmpeg_dir)
+        with mock.patch.object(vc, "api_key", return_value="test-key"), mock.patch.object(vc, "synthesize", side_effect=fake_tts):
+            jobs.start(self.pid, ["ex"])
+            deadline = time.time() + 60
+            while (jobs.status(self.pid) or {}).get("state") not in ("done", "error") and time.time() < deadline:
+                time.sleep(0.2)
+        self.assertEqual(jobs.status(self.pid)["state"], "done", jobs.status(self.pid))
+        self.assertEqual([v for v, _ in calls], [ARJUN_VOICE, MEERA_VOICE, ARJUN_VOICE])  # one call per turn, in its voice
+        t = self.timing("ex")
+        self.assertTrue(t["voiced"])
+        clip = vc.load_clip(self.store.voice_dir(self.pid), t["hash"])
+        self.assertEqual(len(clip["charTimes"]), len(t["spoken"]))  # every character has its time
+        self.assertEqual(clip["charTimes"], sorted(clip["charTimes"]))
+        turn_seconds = [round(0.05 * len(x) + 0.2, 2) for _, x in t["turns"]]
+        self.assertAlmostEqual(clip["seconds"], sum(turn_seconds) + 2 * vc.TURN_GAP, delta=0.25)
+        # Meera's first word starts after Arjun's turn and the pause
+        meera_at = len(t["turns"][0][1]) + 1
+        self.assertAlmostEqual(clip["charTimes"][meera_at], turn_seconds[0] + vc.TURN_GAP, delta=0.15)
+
+
+class TrackQueueTests(unittest.TestCase):
+    """The preview's narration track while voice is being made: a request that waited behind a build uses the
+    layout of the moment it gets its turn, so a queue of requests builds the current track once, never each
+    out-of-date one in turn (the long mock interview's preview stayed silent behind such a queue)."""
+
+    def test_queued_requests_build_only_the_current_track(self):
+        from motion import jobs as jb
+
+        folder = Path(tempfile.mkdtemp(prefix="track-", dir=TMP))
+        voiced = {"n": 0}  # scenes voiced so far: the layout, and so the track's name, changes with each
+
+        class LayoutStore:
+            def narration_plan(self, pid):
+                n = voiced["n"]
+                return {"hash": f"h{n}", "clips": [(float(i), folder / f"c{i}.mp3") for i in range(n)], "total": 60.0}
+
+            def renders_dir(self, pid):
+                return folder
+
+        built: list[str] = []
+
+        def build(out, clips, total, ffmpeg_dir):
+            built.append(out.name)
+            out.write_bytes(b"track")
+
+        got: list[Path] = []
+        with mock.patch.object(vc, "build_track", build):
+            threads = []
+            with jb._track_lock:  # a build in progress: every request below waits behind it
+                for n in range(1, 6):  # five more scenes voiced, the page asking for a new track after each
+                    voiced["n"] = n
+                    t = threading.Thread(target=lambda: got.append(jb.narration_track(LayoutStore(), "p", "ffmpeg")))
+                    t.start()
+                    threads.append(t)
+                    time.sleep(0.05)
+            for t in threads:
+                t.join(5)
+        self.assertEqual(built, ["narration-h5.m4a"])  # one build, of the layout the page has now
+        self.assertEqual([p.name for p in got], ["narration-h5.m4a"] * 5)
+        self.assertEqual([f.name for f in folder.glob("narration-*.m4a")], ["narration-h5.m4a"])
 
 
 if __name__ == "__main__":

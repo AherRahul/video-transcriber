@@ -24,7 +24,7 @@ import { SplitText } from "gsap/SplitText";
 import { TextPlugin } from "gsap/TextPlugin";
 
 import type { Brand, Bundle, BundleScene, PropValue } from "../types";
-import { carryLayer, cameraOf, drawnBox, placeCarry, snapCarries, type CarryLayer, type CarrySnap } from "./carry";
+import { carryLayer, cameraOf, drawnBox, placeCarry, remeasureIfEmpty, snapCarries, type CarryLayer, type CarrySnap } from "./carry";
 import { CODE_CSS, buildCode } from "./code";
 import { buildPlainChrome } from "./frame";
 import { hasSurface, inkBand, type Box } from "./geometry";
@@ -774,6 +774,7 @@ export class Runtime {
         }
         this.carryFrom.set(key, drawnBox(item.old, prev.host, W));
         if (hidden) prev.host.style.display = "none";
+        remeasureIfEmpty(item, cur.cam, W); // the new page is shown now, so it is laid out
       }
     }
     const e = gsap.parseEase("power2.inOut")(Math.max(0, Math.min(1, local / tdur)));

@@ -412,6 +412,12 @@ run programs or record screens (where a real recording belongs it leaves a marke
    its spoken word, so the whole video re-times by itself. Edit the **pronunciation table** there too. Then
    ask Claude to audit again: the real voice runs faster than the estimate, and the timing checks show
    what now lands late.
+   **A dialogue** (an interview, two people talking): ask for the characters in their own voices. Claude
+   gives each scene a speaker (a cast id such as `arjun`) and hands the voice over inside a scene with
+   `<as meera/>`, so one page holds a whole exchange. Under **Voice > Speakers** pick each person's
+   ElevenLabs voice (or paste its ID if your key can't list voices); Generate voice waits until every
+   speaker has one. Each turn is voiced in its own voice and joined into one clip with a short pause
+   between speakers; narration without marks is voiced exactly as before.
 8. At the hand-off Claude writes the **publishing details** (see *Playlists, courses and Details* below) and
    designs the **thumbnail**.
 9. **Export** in 4K with the narration, the paper sounds (rip, page, stamp, pop, pencil, crumple) and an

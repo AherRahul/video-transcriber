@@ -12,6 +12,7 @@ import type {
   CommentTarget,
   Destination,
   DetailsView,
+  ElevenVoice,
   ExportJob,
   HubOp,
   MotionHealth,
@@ -107,6 +108,10 @@ export const motionApi = {
   generateVoice: (id: string, scenes?: string[]) => call<VoiceJob>(`/projects/${id}/voice`, json("POST", { scenes })),
   cancelVoice: (id: string) => call<{ ok: boolean }>(`/projects/${id}/voice/cancel`, { method: "POST" }),
   setPronunciations: (id: string, entries: Pronunciation[]) => call<VoiceStatus>(`/projects/${id}/pronunciations`, json("PUT", { entries })),
+  /** the speakers' voices: {speaker: {id, name}}; an empty id removes one */
+  setVoices: (id: string, voices: Record<string, { id: string; name: string }>) => call<VoiceStatus>(`/projects/${id}/voices`, json("PUT", { voices })),
+  /** the voices in the user's ElevenLabs account (reading the list costs no characters) */
+  elevenVoices: () => call<{ voices: ElevenVoice[] }>(`/elevenlabs/voices`),
   script: (id: string) => call<ScriptView>(`/projects/${id}/script`),
   /** the user approves the script in their own words (refused while a [[you: ...]] place is open) */
   approveScript: (id: string) => call<ProjectView>(`/projects/${id}/script/approve`, { method: "POST" }),

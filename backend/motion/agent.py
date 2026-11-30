@@ -765,7 +765,7 @@ class Agent:
             html = self._str(a, "html")
             props = a.get("props") if isinstance(a.get("props"), dict) else {}
             levers = a.get("levers") if isinstance(a.get("levers"), list) else None
-            text = {k: a[k] for k in ("narration", "label", "part") if isinstance(a.get(k), str)}
+            text = {k: a[k] for k in ("narration", "label", "part", "speaker") if isinstance(a.get(k), str)}
             text["replaceOwnWords"] = bool(a.get("replaceOwnWords"))
             current = s._find(s.get_project(pid), sid)
             if current.get("status") != "written":

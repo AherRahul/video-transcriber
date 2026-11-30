@@ -110,14 +110,23 @@ function armMarkup(side: number, spec: ToonSpec, layer: "back" | "front"): strin
   );
 }
 
+/** One sneaker, its heel under the leg and its toe pointing out from the body: drawn once for the right foot
+ *  (local x 0 is the foot's centre, toe to +x) and mirrored about the foot's centre for the left, so both feet
+ *  wear the same shoe. The upper is the person's shoe colour, the sole is white, and a line marks the tongue.
+ *  (Mirroring only some of the outline's points once folded the left shoe over itself.) */
+function sneaker(fx: number, side: number, color: string): string {
+  const upper = blob(`M -30 872 L -30 842 Q -28 816 0 816 Q 26 816 42 832 Q 62 846 64 872 Z`, color);
+  const sole = `<rect x="-36" y="866" width="106" height="22" rx="11" fill="#fff" stroke="${INK}" stroke-width="${OL}"/>`;
+  const tongue = `<path d="M 4 822 Q 12 840 32 842" fill="none" stroke="${INK}" stroke-width="5" stroke-linecap="round"/>`;
+  return `<g transform="translate(${fx} 0) scale(${side} 1)">${upper}${sole}${tongue}</g>`;
+}
+
 function legs(spec: ToonSpec): string {
   const out: string[] = [];
   for (const side of [-1, 1]) {
     const hx = 200 + side * 32;
     out.push(tube(`M ${hx} 590 L ${hx + side * 6} 720 L ${hx + side * 8} 842`, 48, spec.pants));
-    const fx = hx + side * 8;
-    out.push(blob(`M ${fx - 30} 838 Q ${fx - 36} 884 ${fx - 6} 888 L ${fx + side * 52} 888 Q ${fx + side * 70} 884 ${fx + side * 50} 856 Q ${fx + side * 20} 826 ${fx - 30} 838 Z`, spec.shoes));
-    out.push(`<path d="M ${fx - 30} 876 L ${fx + side * 60} 876" stroke="#fff" stroke-width="7" stroke-linecap="round"/>`);
+    out.push(sneaker(hx + side * 8, side, spec.shoes));
   }
   return out.join("");
 }
@@ -201,7 +210,11 @@ const MOUTHS: Record<string, string> = {
   frown: `<path d="M 178 258 Q 200 242 222 258" fill="none" stroke="${INK}" stroke-width="6" stroke-linecap="round"/>`,
 };
 
-const vis = (on: boolean) => `style="visibility:${on ? "visible" : "hidden"}"`;
+// A layer that shows is "inherit", never "visible": a child marked visible shows even inside a hidden parent,
+// so when the player hid a person (the original under a page change's carried copy) its eyes, brows, mouth
+// and front arms stayed on the page by themselves.
+export const SHOWN = "inherit";
+const vis = (on: boolean) => `style="visibility:${on ? SHOWN : "hidden"}"`;
 
 /** The head with every face layer: data-eyes, data-brows and data-mouth groups, one of each shown. */
 function headMarkup(spec: ToonSpec, face: string): string {
@@ -254,7 +267,7 @@ export function setArms(svg: Element, angles: { l: [number, number]; r: [number,
     // the phone stays upright: its group is turned back by the forearm's angle
     for (const up of Array.from(arm.querySelectorAll(".t-upright"))) up.setAttribute("transform", `rotate(${side * (sh + el)})`);
     const front = inFront(sh, el);
-    arm.style.visibility = (arm.dataset.layer === "front") === front ? "visible" : "hidden";
+    arm.style.visibility = (arm.dataset.layer === "front") === front ? SHOWN : "hidden";
     if (hands) {
       const want = left ? hands.lh : hands.rh;
       for (const h of Array.from(arm.querySelectorAll<SVGGElement>("[data-hand]"))) h.style.visibility = h.dataset.hand === want ? "inherit" : "hidden";
