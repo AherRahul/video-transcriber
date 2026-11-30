@@ -36,6 +36,8 @@ export type KitCtx = {
   minText: number;
   /** the scene's length in seconds */
   duration: number;
+  /** the scene's cue times (cue(0) first): a highlight made by a module clears itself at the next one */
+  cues?: number[];
   /** the AlgoInsight paper look (theme "paper"), or a plain brand kit */
   paper: boolean;
   assets: KitAssets;

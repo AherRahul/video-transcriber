@@ -339,14 +339,15 @@ export const sketch: KitModule = {
           const q = m.ghost.getPointAtLength(Math.max(0, Math.min(len, s)));
           return [q.x, q.y] as [number, number];
         };
-        const d = m.ghost.getAttribute("d") || "";
-        const straight = !m.loop && !/[CcQqSsTtAa]/.test(d);
+        // an arrow is always one straight rough line from its start to its end (fx.link no longer bows), with
+        // no bowing: rough.js's default bow made a straight link read as a gentle curve
+        const straight = !m.loop;
         const g = svgEl("g", { class: m.loop ? "s-loop" : "s-link", "data-kit": "sketch", "data-for": m.ghost.getAttribute("data-id") || "" });
         const seed = roughSeed(ctx.seed(`mark:${m.ghost.getAttribute("data-id") || len.toFixed(1)}`));
         const ro: Options = {
           seed,
-          roughness: m.loop ? 1.3 : 1.1,
-          bowing: 1,
+          roughness: m.loop ? 1.3 : 0.9,
+          bowing: m.loop ? 1 : 0,
           stroke: m.stroke,
           strokeWidth: m.width,
           preserveVertices: true,
@@ -425,8 +426,8 @@ export const sketch: KitModule = {
         ctx.sound("pencil", at, 0.6);
       },
       /**
-       * A hand-drawn arrow between two elements: fx.link's route (facing sides, straight unless something is
-       * in the way, a reply beside the request), drawn in rough strokes with an Excalidraw arrowhead. Returns
+       * A hand-drawn arrow between two elements: fx.link's route (facing sides, always straight, a reply beside
+       * the request), drawn as one straight rough stroke with an Excalidraw arrowhead. Returns
        * fx.link's path, which fx.flow, fx.cut and fx.exit use. opts: bend, seconds (0.5), color (a stroke name),
        * head (true), dashed.
        */
@@ -450,12 +451,22 @@ export const sketch: KitModule = {
         ctx.sound("pencil", at, 0.5);
         return ghost;
       },
-      /** A hand-drawn loop round an element (fx.circle's loop and clearances, drawn rough). opts.color: red by default. */
-      sketchCircle(els: Element | Element[], at: number, seconds = 0.6, opts: { color?: string; width?: number } = {}) {
-        const made = fx.circle(els, at, seconds) as SVGPathElement | SVGPathElement[];
+      /**
+       * A hand-drawn loop round an element (fx.circle's loop and clearances, drawn rough). opts.color: red by
+       * default. Like fx.circle it clears itself just before the next cue; opts.until (a scene time) or
+       * opts.keep: true change that.
+       */
+      sketchCircle(els: Element | Element[], at: number, seconds: number | Record<string, unknown> = 0.6, opts: { color?: string; width?: number; until?: number; keep?: boolean } = {}) {
+        if (typeof seconds === "object" && seconds) {
+          opts = { ...(seconds as typeof opts), ...opts };
+          seconds = Number((seconds as { seconds?: number }).seconds ?? 0.6) || 0.6;
+        }
+        const secs = Number(seconds) || 0.6;
+        const made = fx.circle(els, at, secs, { until: opts.until, keep: opts.keep }) as SVGPathElement | SVGPathElement[];
         for (const ghost of Array.isArray(made) ? made : [made]) {
           ghostOf(ghost);
-          const m: PendingMark = { ghost, at, seconds, stroke: colourOf(opts.color, SKETCH_STROKES, SKETCH_STROKES.red), width: Number(opts.width) || 3.2, head: false, dashed: false, loop: true, exits: [] };
+          const until = (ghost as SVGPathElement & { __until?: number }).__until;
+          const m: PendingMark = { ghost, at, seconds: secs, stroke: colourOf(opts.color, SKETCH_STROKES, SKETCH_STROKES.red), width: Number(opts.width) || 3.2, head: false, dashed: false, loop: true, exits: until !== undefined ? [until] : [] };
           marks.push(m);
           byGhost.set(ghost, m);
         }

@@ -32,6 +32,7 @@ import { KIT_CSS, finishKit, kitReady, kitSync, loadKit, makeKit, newKitAssets, 
 import {
   PAPER_CSS,
   arrowTips,
+  straightenArrows,
   buildChrome,
   buildLabel,
   endScreen,
@@ -126,6 +127,10 @@ img, svg, video { display: block; }
 .scene-cam { position: absolute; left: 0; top: 0; width: var(--stage-w); height: var(--stage-h); transform-origin: 0 0; }
 /* a carried element is hidden on both pages while its copy travels between them (see carry.ts) */
 .mo-carry-away { visibility: hidden !important; }
+/* pen marks in every theme (fx.link arrows and their tips, fx.circle rings, hand-drawn p-arrow paths): the
+   paper look styles them again in its pen red. Without this, outside the paper look a link showed only its
+   tip and a ring not yet drawn painted as a black shape. A kit without a pen colour uses its accent. */
+.p-arrow { stroke: var(--c-pen, var(--accent)); stroke-width: 5; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 `;
 
 type Built = {
@@ -165,6 +170,8 @@ export type Diagnosis = {
   penOver: [string, string][];
   /** arrows drawn by hand as a gentle curve, where a straight line (or an elbow) says it plainly */
   curvedArrow: string[];
+  /** diagram boxes almost in one row or column but a few px off (it reads as sloppy, and arrows tilt) */
+  misaligned: { a: string; b: string; px: number; axis: "row" | "column" }[];
   words: number;
 };
 
@@ -519,11 +526,11 @@ export class Runtime {
         })();
     // the smallest text the layout report accepts (as diagnose measures it): fx.chart sizes its labels from it
     const minText = paper ? 22 : Math.round(Math.min(bundle.width, bundle.height) * 0.028);
-    const fx = makeFx(tl, scene.id, sfx, { cam, width: bundle.width, height: bundle.height, content, entrance, minText });
+    const fx = makeFx(tl, scene.id, sfx, { cam, width: bundle.width, height: bundle.height, content, entrance, minText, cues, duration: scene.duration });
     // the explainer kit: its markup is drawn (icons, sketch shapes, people) before anything measures the page,
     // and fx gains its helpers (fx.sketch, fx.array, fx.person, ...)
     const kit: KitCtx = {
-      sceneId: scene.id, tl, root, cam, width: bundle.width, height: bundle.height, content, minText, paper, duration: scene.duration,
+      sceneId: scene.id, tl, root, cam, width: bundle.width, height: bundle.height, content, minText, paper, duration: scene.duration, cues,
       assets: this.kit ?? newKitAssets(`${bundle.themeBase}kit/`, bundle.assetBase),
       sound: fx.sound, mark: entrance, seed: (s: string) => hashString(`${scene.id}:${s}`), errors, fx: fx as unknown as Record<string, unknown>,
     };
@@ -536,6 +543,7 @@ export class Runtime {
       fx.tearOn(label, Math.max(0.15, voiceStart - 0.1));
     }
     if (paper) tearEdges(root, scene.id);
+    straightenArrows(root); // a curved hand-drawn arrow becomes straight (arrows are always straight)
     arrowTips(root); // tips for "p-arrow head" paths, before the script pins them to the timeline
     // carried elements, copied at rest before any entrance touches them
     const carries = thumb ? new Map<string, CarrySnap>() : snapCarries(cam, bundle.width);
@@ -823,7 +831,7 @@ export class Runtime {
     const stageRect = this.stage.getBoundingClientRect();
     const scale = stageRect.width / W || 1;
     const minPx = paper ? 22 : Math.round(Math.min(W, H) * 0.028);
-    const out: Diagnosis = { sceneId: id, t: local, errors: [...b.errors], visible: [], offStage: [], outsideSafe: [], inZone: [], overlaps: [], crowded: [], overflow: [], smallText: [], handChart: [], penOver: [], curvedArrow: [], words: 0 };
+    const out: Diagnosis = { sceneId: id, t: local, errors: [...b.errors], visible: [], offStage: [], outsideSafe: [], inZone: [], overlaps: [], crowded: [], overflow: [], smallText: [], handChart: [], penOver: [], curvedArrow: [], misaligned: [], words: 0 };
     if (b.scene.kind === "endscreen") return out;
     // While the camera is zoomed in, the page is meant to reach past the frame and over the reserved
     // zones, so the placement checks skip what is inside the camera (errors and small text still count).
@@ -878,9 +886,12 @@ export class Runtime {
         const frame = el.classList.contains("p-chart") || (!!el.closest(".p-chart") && (el.classList.contains("p-chart-title") || el.classList.contains("p-chart-note-text")));
         // a terminal's session reads like code, and a coding visual's values, indices and pointer names
         // (kit/ds.ts, kit/sequence.ts) are data, not words
-        if (!el.classList.contains("p-code") && !el.classList.contains("p-term") && !el.closest(".p-ds") && !frame) out.words += text.split(/\s+/).filter(Boolean).length;
+        if (!el.classList.contains("p-code") && !el.classList.contains("p-term") && !el.closest(".p-ds") && !el.closest(SCREEN) && !frame) out.words += text.split(/\s+/).filter(Boolean).length;
         const px = (parseFloat(cs.fontSize) * (rr.width / Math.max(1, (el as HTMLElement).offsetWidth || rr.width))) / scale;
-        if (px && px < minPx) out.smallText.push({ id: id2, px: Math.round(px) });
+        // a product screen (kit/ui.ts ui-app) is read through camera zooms, as in a walkthrough: its screen-sized
+        // text needs 60% of the minimum at the zoom it is shown (a zoom of 1.6 brings 20 px UI text to 32 px)
+        const least = el.closest(SCREEN) ? Math.round(minPx * 0.6) : minPx;
+        if (px && px < least) out.smallText.push({ id: id2, px: Math.round(px) });
       }
     }
     for (let i = 0; i < texts.length; i++) {
@@ -888,6 +899,8 @@ export class Runtime {
         const a = texts[i];
         const c = texts[j];
         if (a.el.contains(c.el) || c.el.contains(a.el)) continue;
+        // a modal, a toast or a callout over the product screen covers it on purpose (kit/ui.ts)
+        if ((a.el.closest(OVER_SCREEN) && c.el.closest(".ui-app")) || (c.el.closest(OVER_SCREEN) && a.el.closest(".ui-app"))) continue;
         const ix = Math.max(0, Math.min(a.r.x + a.r.w, c.r.x + c.r.w) - Math.max(a.r.x, c.r.x));
         const iy = Math.max(0, Math.min(a.r.y + a.r.h, c.r.y + c.r.h) - Math.max(a.r.y, c.r.y));
         const smaller = Math.min(a.r.w * a.r.h, c.r.w * c.r.h);
@@ -909,11 +922,63 @@ export class Runtime {
     const pen = penMarks(b.root, stageRect, scale, W, H);
     out.penOver = pen.over;
     out.curvedArrow = pen.curved;
+    out.misaligned = misalignedBoxes(b.root, stageRect, scale, placed);
     return out;
   }
 }
 
+/**
+ * Diagram boxes that are almost in one row (or one column) but not quite: their centres, tops and bottoms all
+ * differ by more than 2.5 and at most 40 stage px. That reads as a mistake, and the arrow between them tilts.
+ * The boxes looked at are the sketch shapes and whatever an fx.link or fx.sketchLink joins; two count as one
+ * row when they overlap by at least half the shorter one's height and stand apart side by side (a column the
+ * same way round). A diagram laid out with d-grid never has any.
+ */
+function misalignedBoxes(root: Element, stageRect: DOMRect, scale: number, placed: (el: Element) => boolean): Diagnosis["misaligned"] {
+  const els = new Set<Element>(Array.from(root.querySelectorAll(".s-box, .s-circle, .s-ellipse, .s-diamond")));
+  for (const link of Array.from(root.querySelectorAll('path[data-fx="link"]'))) {
+    for (const key of ["data-from", "data-to"]) {
+      const id = link.getAttribute(key);
+      const el = id ? root.querySelector(`[data-id="${CSS.escape(id)}"]`) : null;
+      if (el) els.add(el);
+    }
+  }
+  type B = { id: string; x: number; y: number; w: number; h: number };
+  const boxes: B[] = [];
+  for (const el of els) {
+    const id = el.getAttribute("data-id");
+    if (!id || !placed(el) || effectiveOpacity(el, root) < 0.05) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) continue;
+    boxes.push({ id, x: (r.left - stageRect.left) / scale, y: (r.top - stageRect.top) / scale, w: r.width / scale, h: r.height / scale });
+  }
+  const out: Diagnosis["misaligned"] = [];
+  const off = (a0: number, a1: number, b0: number, b1: number) =>
+    Math.min(Math.abs((a0 + a1) / 2 - (b0 + b1) / 2), Math.abs(a0 - b0), Math.abs(a1 - b1));
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i];
+      const c = boxes[j];
+      const iy = Math.min(a.y + a.h, c.y + c.h) - Math.max(a.y, c.y);
+      const ix = Math.min(a.x + a.w, c.x + c.w) - Math.max(a.x, c.x);
+      if (ix < 0 && iy >= 0.5 * Math.min(a.h, c.h)) {
+        const px = off(a.y, a.y + a.h, c.y, c.y + c.h);
+        if (px > 2.5 && px <= 40) out.push({ a: a.id, b: c.id, px: Math.round(px), axis: "row" });
+      } else if (iy < 0 && ix >= 0.5 * Math.min(a.w, c.w)) {
+        const px = off(a.x, a.x + a.w, c.x, c.x + c.w);
+        if (px > 2.5 && px <= 40) out.push({ a: a.id, b: c.id, px: Math.round(px), axis: "column" });
+      }
+    }
+  }
+  return out;
+}
+
 type Pt = { x: number; y: number };
+
+/** a product screen and what opens over it (kit/ui.ts): screen-sized text, read through camera zooms */
+const SCREEN = ".ui-app, .ui-modal, .ui-toast";
+/** what sits over the product screen on purpose: a modal, a toast, a callout or the pointer */
+const OVER_SCREEN = ".ui-modal, .ui-toast, .ui-backdrop, .ui-layer";
 
 /**
  * Red pen marks on the page (fx.link arrows, fx.circle loops, arrows drawn by hand as p-arrow paths), for the

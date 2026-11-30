@@ -10,16 +10,19 @@ import { broll } from "./broll";
 import { cast } from "./cast";
 import { ds } from "./ds";
 import { excalidraw } from "./excalidraw";
+import { grid } from "./grid";
 import { icons } from "./icons";
 import { sequence } from "./sequence";
 import { sketch } from "./sketch";
+import { ui } from "./ui";
 import type { KitAssets, KitCtx, KitModule } from "./types";
 
 export type { KitAssets, KitCtx, KitModule } from "./types";
 
-// the order matters for prepare: icons first (a sketch node or a person's badge may hold an icon), the sketch
-// look next (it draws around what is already there), the rest after
-const MODULES: KitModule[] = [icons, sketch, excalidraw, ds, sequence, cast, broll];
+// the order matters for prepare: icons first (a sketch node or a person's badge may hold an icon), the diagram
+// grid next (it sizes and places the boxes), the sketch look after it (it draws around what is already there,
+// at its final size), the rest after
+const MODULES: KitModule[] = [icons, grid, sketch, excalidraw, ds, sequence, cast, broll, ui];
 
 export const KIT_CSS = MODULES.map((m) => m.css ?? "").join("\n");
 

@@ -71,6 +71,63 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(ids[:2], ["algoinsight", "algoinsight-paper"])
         self.assertIsNotNone(self.store.kit_logo_path("algoinsight"))
 
+    def test_zema_global_kits(self):
+        ids = [k["id"] for k in self.store.list_kits()]
+        self.assertIn("zema-global", ids)
+        self.assertIn("zema-global-navy", ids)
+        for kit_id in ("zema-global", "zema-global-navy"):
+            kit = self.store.get_kit(kit_id)
+            self.assertTrue(kit["builtin"])
+            self.assertEqual(kit["fonts"]["display"], "Inter")
+            self.assertEqual(kit["motion"], "smooth")  # the walkthrough film's quiet motion, no bounce
+            self.assertTrue(kit["background"].startswith("radial-gradient(circle"))  # its faint dot grid
+            self.assertEqual(kit["fonts"]["mono"], "JetBrains Mono")
+            self.assertIn("ui-card", kit["style"])
+            self.assertNotIn(kit["theme"], ("paper",))
+            self.assertIsNotNone(self.store.kit_logo_path(kit_id))
+            self.assertIsNotNone(self.store.kit_logo_path(kit_id, "icon"))
+            # what the page and Claude save must pass the same checks
+            self.assertEqual(self.store.normalize_kit(kit)["palette"], kit["palette"])
+            self.assertEqual(self.store.normalize_kit(kit)["extras"], kit["extras"])
+        zema = self.store.get_kit("zema-global")
+        self.assertEqual(zema["palette"]["accent"], "#1e3fd2")  # the film's cobalt
+        self.assertEqual(zema["palette"]["accent2"], "#f59e0b")  # its amber highlight
+        self.assertEqual(zema["palette"]["bg"], "#eef0f6")
+
+    def test_untouched_seed_kits_follow_a_new_seed_and_edited_ones_keep_their_changes(self):
+        root = self.store.root
+        for kit_id in ("zema-global", "zema-global-navy"):
+            f = root / "brand-kits" / kit_id / "kit.json"
+            kit = json.loads(f.read_text(encoding="utf-8"))
+            kit.update(seedVersion=3, palette={**kit["palette"], "accent": "#003edd"}, style="old notes")
+            if kit_id == "zema-global-navy":
+                kit["updatedAt"] = "2026-12-01T00:00:00Z"  # the user edited this one
+            f.write_text(json.dumps(kit), encoding="utf-8")
+        Store(root)
+        self.assertEqual(self.store.get_kit("zema-global")["palette"]["accent"], "#1e3fd2")
+        self.assertIn("ui-card", self.store.get_kit("zema-global")["style"])
+        self.assertEqual(self.store.get_kit("zema-global")["seedVersion"], store_mod.SEED_VERSION)
+        self.assertIsNotNone(self.store.kit_logo_path("zema-global"))
+        self.assertEqual(self.store.get_kit("zema-global-navy")["palette"]["accent"], "#003edd")
+        self.assertEqual(self.store.get_kit("zema-global-navy")["style"], "old notes")
+
+    def test_new_builtin_kits_reach_an_existing_install_once(self):
+        root = self.store.root
+        # an install from before the Zema kits: only the AlgoInsight ones, and no list of offered kits
+        for kit_id in ("zema-global", "zema-global-navy"):
+            shutil.rmtree(root / "brand-kits" / kit_id)
+        (root / "seeded-kits.json").unlink()
+        Store(root)
+        self.assertIsNotNone(self.store.get_kit("zema-global"))
+        self.assertIsNotNone(self.store.get_kit("zema-global-navy"))
+        # a built-in kit the user deletes stays deleted, old or new
+        self.store.delete_kit("zema-global-navy")
+        self.store.delete_kit("algoinsight")
+        Store(root)
+        self.assertIsNone(self.store.get_kit("zema-global-navy"))
+        self.assertIsNone(self.store.get_kit("algoinsight"))
+        self.assertIsNotNone(self.store.get_kit("zema-global"))
+
     def test_storyboard_keeps_code_and_drops_removed_scenes(self):
         self.store.write_scene(self.pid, "s2", SCENE, {"title": "Hi"})
         p, notes = self.store.write_storyboard(self.pid, [{"id": "s2", "name": "Body", "duration": 5, "transition": "cut"}])
@@ -2024,6 +2081,65 @@ class TimingAuditTests(unittest.TestCase):
         self.assertIn("a red pen mark runs over words or another card (move them apart, or link from a nearer side): circle-lb over a3-label, link-oc-lb over note", line)
         self.assertIn("curved arrow drawn by hand: draw it straight (M x y L x y) or as an elbow (arr-1)", line)
         self.assertEqual(ag._issue_count(d), 3)
+
+    def test_misaligned_lines(self):
+        """Diagram boxes a few px out of line are reported, with the fix (a d-grid)."""
+        d = {"misaligned": [{"a": "api", "b": "db", "px": 12, "axis": "row"}, {"a": "lb", "b": "web", "px": 5, "axis": "column"}]}
+        line = ag._diag_line(d)
+        self.assertIn("almost in line but not (put them in one d-grid, or give them the same top or centre): api + db 12 px off their row, lb + web 5 px off their column", line)
+        self.assertEqual(ag._issue_count(d), 2)
+        self.assertIn("Almost in line but not", ag._diag_text("s1", 2.0, d))
+
+    def test_kit_change_needs_the_users_ask(self):
+        """A video made in Zema Global came out in AlgoInsight Paper: Claude switched the kit by itself."""
+        self.assertFalse(ag.asks_for_kit_change("Cover every point it makes, nothing dropped, in our own words, examples and look."))
+        self.assertFalse(ag.asks_for_kit_change("Build the whole video, then the thumbnail."))
+        for asked in ("switch to the Zema Global Navy kit", "use the paper theme", "change the colours to green", "try another style"):
+            self.assertTrue(ag.asks_for_kit_change(asked), asked)
+
+        st = new_store()
+        pid = st.create_project("Kit kept", "16:9", "zema-global")["id"]
+        agent = ag.Agent.__new__(ag.Agent)
+        agent.store = st
+        agent._kit_asked = {pid: False}
+        with self.assertRaises(StoreError) as err:
+            agent._kit_guard(pid, "algoinsight-paper")
+        self.assertIn('uses the brand kit "Zema Global", which the user chose', str(err.exception))
+        with self.assertRaises(StoreError):
+            agent._kit_guard(pid, None)  # save_brand_kit (a new kit) is a switch too
+        agent._kit_guard(pid, "zema-global")  # the same kit: nothing changes
+        agent._kit_asked[pid] = True
+        agent._kit_guard(pid, "algoinsight-paper")  # the user asked
+        other = st.create_project("No kit yet", "16:9")["id"]
+        st.update_project(other, {"brandKitId": None})
+        agent._kit_asked[other] = False
+        agent._kit_guard(other, "zema-global")  # a video with no kit may get one
+
+    def test_prompt_keeps_the_users_kit_and_teaches_the_ui_parts(self):
+        from motion.prompts import SYSTEM_PROMPT
+
+        self.assertIn("The video's brand kit is the user's choice", SYSTEM_PROMPT)
+        self.assertIn("belongs only to a kit whose theme is paper", SYSTEM_PROMPT)
+        self.assertNotIn("Then design your own page in the paper look", SYSTEM_PROMPT)
+        for part in ("ui-eyebrow", "ui-title", "ui-card top", "ui-chip done|run|late|fail|idle", "ui-lines", 'class="ui-chapter"',
+                     '<div class="ui-app"', "fx.spotlight(els, at)", "fx.callout(el,", "const c = fx.cursor()", "fx.press(btn, at)", "fx.words(el, at)"):
+            self.assertIn(part, SYSTEM_PROMPT)
+
+    def test_prompt_teaches_straight_arrows_highlights_and_grids(self):
+        from motion.prompts import SYSTEM_PROMPT
+
+        for phrase in (
+            "Arrows are always straight lines",
+            "It is always a straight line, never a curve",
+            "the player straightens a curved arrow",
+            "fx.dim(els, at, {to: 0.35})",
+            "{until: cue(n)}",
+            'class="d-grid"',
+            'data-cell="row col"',
+            "call render_preview_frame at the cue where all of it shows",
+        ):
+            self.assertIn(phrase, SYSTEM_PROMPT)
+        self.assertNotIn("bows (by the least amount that clears)", SYSTEM_PROMPT)
 
     def test_audit_folds_in_the_timing_check(self):
         import asyncio

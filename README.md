@@ -538,6 +538,16 @@ never page templates: Claude still lays out each page for its own content.
   fonts. `fx.sketchIn` draws a shape on: outline, then fill, then words. `fx.sketchLink` draws a hand-drawn
   arrow that packets can travel along, and `fx.sketchCircle` rings a shape. The diagrams are sketched; the
   page around them keeps the paper look.
+- **Diagram grids.** A diagram's boxes go on rows and columns: `<div class="d-grid" data-cols="3" data-rows="2">`
+  with `data-cell="row col"` (and `data-span`) on each box. The player gives the boxes one size and centres
+  each in its cell, so rows and columns line up and the arrows between them are straight and level. A grid
+  too tight for its arrows is reported with the numbers, and the layout report names hand-placed boxes that
+  are a few px out of line ("almost in line but not").
+- **Straight arrows, highlights that clear.** Every arrow is a straight line, whatever its colour, dashes or
+  hand-drawn look: `fx.link` and `fx.sketchLink` never curve round something in the way (the report names what
+  a line crosses), and the player straightens a curved hand-drawn arrow. A ring (`fx.circle`,
+  `fx.sketchCircle`) or a dim (`fx.dim`) fades by itself just before the next cue; `{until: cue(n)}` holds it
+  longer and `{keep: true}` keeps it.
 - **Your own Excalidraw drawings.** Attach a `.excalidraw` file to a video and Claude places it with
   `<div class="x-draw" data-src="asset://name.excalidraw">`. It is drawn as Excalidraw draws it (shapes,
   arrows, freehand, text, images, frames). `fx.drawIn` draws it in element by element, and `fx.drawPart`
@@ -606,9 +616,29 @@ as a real demo, a measurement or our own data.
 
 A brand kit holds the colours by role, the fonts (Google Fonts or system fonts; Motion keeps a copy of each
 Google font in `motion-data\fonts` so every frame uses the real font), radius, motion, logo, icon, wordmark,
-tagline, end card, style notes and the theme (*plain* or *paper*). Two kits come ready: **AlgoInsight** (navy
-with the indigo-to-purple gradient) and **AlgoInsight Paper** (the daily-film look). Make your own under
-**Brand kits**, or **Read from a website**. Claude never changes an existing kit (other videos use it).
+tagline, end card, style notes and the theme (*plain* or *paper*). Four kits come ready:
+
+- **AlgoInsight** (navy with the indigo-to-purple gradient) and **AlgoInsight Paper** (the daily-film look).
+- **Zema Global** and **Zema Global Navy** (its dark mode), the look of the Zema product walkthrough film:
+  a pale page with a faint dot grid, heavy Inter headlines, white cards with soft shadows, cobalt for the
+  brand and amber for the one highlight, JetBrains Mono for identifiers, quiet motion with no bounce, and the
+  AlgoInsight logo. Scenes in these kits are built like that film from the product walkthrough parts in
+  `kit/ui.ts` (they work in any plain kit):
+  - title and closing cards (`ui-eyebrow`, `ui-title`, `ui-sub`, `ui-meta`, `ui-pill` rows), chapter cards
+    (`ui-chapter`, the amber numbered badge) and concept diagrams (`ui-card`, `ui-file`, `ui-mono`, `ui-spark`,
+    `ui-lines`, `ui-tag`, `ui-chip` on a `d-grid`);
+  - product screens drawn in HTML (`ui-app` with its navy top bar and sidebar, tabs, KPI cards, tables,
+    buttons, inputs, modals, toasts, steppers);
+  - the moves: `fx.spotlight` (greys the page and keeps one part bright), `fx.callout` (an ink note with an
+    amber leader to the part), `fx.cursor` (the pointer moving and clicking), `fx.press`, `fx.words` (a
+    headline word by word), with `fx.focus` zooming in.
+
+The kit you choose for a video stays: Claude builds every scene in it and changes it only when you ask for
+another kit or look. A built-in kit you never edited follows the built-in look when it changes in a new version.
+
+A kit added in a newer version also appears in an existing install the next time the app starts. A built-in
+kit you delete stays deleted (`motion-data\seeded-kits.json` remembers which kits were added). Make your own
+under **Brand kits**, or **Read from a website**. Claude never changes an existing kit (other videos use it).
 
 ### Exporting
 
@@ -839,7 +869,7 @@ Invoke-RestMethod "http://127.0.0.1:8765/api/jobs/$($job.id)"
 | `frontend/src/videoPrompt.ts` | The prompt itself: the standing instructions, filled in with the video's details, its short forms and the transcript. |
 | `frontend/src/shortForms.ts` | Finds short forms (Latin letters, and English letters written in Hindi) and suggests how each is said. |
 | `frontend/src/styles.css` | Light and dark theme (follows the system setting), phone layout. |
-| `backend/motion/store.py` | Motion's projects on disk: scenes, props, storyboard, patches, undo snapshots, assets, brand kits (and the two AlgoInsight kits), the bundle the player draws, the project state Claude sees, and the checks run on every scene Claude writes. |
+| `backend/motion/store.py` | Motion's projects on disk: scenes, props, storyboard, patches, undo snapshots, assets, brand kits (and the built-in AlgoInsight and Zema Global kits), the bundle the player draws, the project state Claude sees, and the checks run on every scene Claude writes. |
 | `backend/motion/prompts.py` | Claude's system prompt (how to make a video, the scene file contract, the rules) and its tools. |
 | `backend/motion/publishing.py` | Playlists and courses (`collections.json`), the publishing details' format for YouTube and Udemy (what each field holds and its limits), the checks a top creator would make on them, and the descriptions assembled as they are pasted (and DETAILS.md). |
 | `backend/motion/agent.py` | The chat loop on the API: streams Claude's reply into the chat, runs its tools, the style question, error handling, cost. |

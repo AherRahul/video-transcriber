@@ -221,6 +221,47 @@ function tipTransform(path: SVGPathElement): string | null {
   return `${own ? own + " " : ""}translate(${end.x.toFixed(2)} ${end.y.toFixed(2)}) rotate(${deg.toFixed(2)})`;
 }
 
+/** A highlight's path (fx.circle) with the time it starts to fade, for the sketch look's hand-drawn copy. */
+export type HighlightPath = SVGPathElement & { __until?: number };
+
+const CURVE_CMD = /[CcQqSsTtAa]/;
+
+/**
+ * Arrows are straight, always (the user's rule): a hand-drawn arrow (a p-arrow path with a tip, or with a
+ * hand-drawn head as a second stroke) whose first stroke curves becomes the straight line between that
+ * stroke's two ends, and a hand-drawn head is replaced by the player's own tip, which points along the new
+ * line. Left alone: elbows (straight runs already), a pen line with no head (an underline, a strike-through),
+ * a loop that comes back round (ends closer than a quarter of its length: a retry, a cycle), the player's own
+ * marks (data-fx) and the user's own Excalidraw drawings (they are SVG paths of another kind).
+ */
+export function straightenArrows(root: ParentNode) {
+  for (const path of Array.from(root.querySelectorAll<SVGPathElement>("path.p-arrow"))) {
+    if (path.hasAttribute("data-fx") || path.classList.contains("p-arrow-tip")) continue;
+    const d = path.getAttribute("d") || "";
+    const strokes = d.match(/[Mm][^Mm]*/g) || [];
+    const first = strokes[0] ?? "";
+    const headed = path.classList.contains("head") || strokes.length > 1;
+    if (!headed || !CURVE_CMD.test(first) || /^\s*m/.test(first)) continue; // relative first move: leave
+    const probe = path.cloneNode(false) as SVGPathElement;
+    probe.setAttribute("d", first);
+    probe.removeAttribute("data-id");
+    path.parentNode?.appendChild(probe);
+    try {
+      const len = probe.getTotalLength();
+      const a = probe.getPointAtLength(0);
+      const z = probe.getPointAtLength(len);
+      const chord = Math.hypot(z.x - a.x, z.y - a.y);
+      if (!(len > 2) || chord < 0.25 * len) continue;
+      path.setAttribute("d", `M ${r1(a.x)} ${r1(a.y)} L ${r1(z.x)} ${r1(z.y)}`);
+      path.classList.add("head");
+    } catch {
+      /* no geometry (not rendered): leave it */
+    } finally {
+      probe.remove();
+    }
+  }
+}
+
 export function arrowTips(root: ParentNode) {
   for (const path of Array.from(root.querySelectorAll<SVGPathElement>("path.p-arrow.head"))) {
     if ((path as TipPath).__tip) continue;
@@ -499,7 +540,34 @@ export type FxScene = {
   entrance?: (kind: string, els: Element[], at: number) => void;
   /** the smallest text the layout report accepts on this stage (fx.chart sizes its labels from it) */
   minText?: number;
+  /** the scene's cue times (cue(0) first): a highlight (fx.circle, fx.dim) clears itself when the voice moves
+   *  on to the next phrase */
+  cues?: number[];
+  /** the scene's length in seconds */
+  duration?: number;
 };
+
+/** How long a highlight stays: fx.circle, fx.sketchCircle and fx.dim take {until: a scene time} or {keep: true}. */
+export type HighlightOpts = { until?: number; keep?: boolean };
+
+/**
+ * When a highlight made at `at` (drawn for `seconds`) should start to fade: just before the next phrase starts
+ * (the first cue after it), so a ring or a dim never outlives the words it went with. It stays at least 1.2 s
+ * once drawn. One made in the scene's last phrase, or that would last into its last 0.4 s, simply stays (the
+ * page change takes it). `until` (a scene time) overrides the cue; `keep` keeps it. Null: no fade.
+ */
+export function highlightEnd(scene: Pick<FxScene, "cues" | "duration">, at: number, seconds: number, opts: HighlightOpts = {}): number | null {
+  if (!opts || opts.keep) return null;
+  const FADE = 0.3;
+  const shown = at + seconds + 1.2;
+  let t: number | undefined;
+  if (opts.until !== undefined && Number.isFinite(Number(opts.until))) t = Number(opts.until);
+  else t = (scene.cues ?? []).find((c) => c > at + 0.05);
+  if (t === undefined) return null;
+  const end = Math.max(shown, t) - FADE;
+  const dur = scene.duration;
+  return dur !== undefined && end + FADE > dur - 0.4 ? null : end;
+}
 
 /** fx.focus target: an element, several (the box around them all) or a box in stage px. */
 type Target = Element | Element[] | Box;
@@ -771,6 +839,8 @@ export function makeFx(tl: gsap.core.Timeline, sceneId: string, sfx: SfxEvent[],
       for (const { node, old } of put.reverse()) node.textContent = old;
     }
   };
+  // fx.dim's elements and when each dim ends: restored in fx.finish unless they left the page by then
+  const dims: { els: HTMLElement[]; end: number }[] = [];
   // when elements leave the page (fx.exit, fx.crumple), so a mark drawn later doesn't steer round them
   const gone = new Map<Element, number>();
   const leaves = (el: Element, t: number) => gone.set(el, Math.min(gone.get(el) ?? Infinity, t));
@@ -827,20 +897,15 @@ export function makeFx(tl: gsap.core.Timeline, sceneId: string, sfx: SfxEvent[],
     return x < y ? `${x}|${y}` : `${y}|${x}`;
   };
   /**
-   * An arrow's route between two boxes: straight from one facing side to the other. Arrows are straight (a
-   * curve for style says nothing a straight line doesn't). When the straight line would run through words
-   * or a card:
-   *  1. it slides along the two facing sides (13 px at a time, staying 12 px in from their corners), still
-   *     straight: a line beside the thing in the way beats a curve round it. It tries the middle first, then
-   *     alternately toward `side` (+1 up for boxes side by side, right for boxes one above the other) and
-   *     the other way, nearest first;
-   *  2. only when no straight line clears does it bow, by the least amount that clears, toward `side`,
-   *     trying the other side only when that one is blocked (either side when no side was asked for).
-   * `taken` are the links already on this pair: a new one keeps 21 px from where each of them sits and
-   * never bows the way one of them bows, so the two never share a line or cross. `exact` asks for one
-   * straight position only (no slide, no bow). When nothing clears, it stays straight in the middle (the
-   * layout report names what it crosses). Gives the path, whether it is straight and clear, the side it
-   * bows to (0 straight) and where it sits (`offset`, px along `normal`).
+   * An arrow's route between two boxes: straight from one facing side to the other, always (never a curve or
+   * a bow). When the straight line would run through words or a card, it slides along the two facing sides
+   * (13 px at a time, staying 12 px in from their corners), still straight. It tries the middle first, then
+   * alternately toward `side` (+1 up for boxes side by side, right for boxes one above the other) and the
+   * other way, nearest first. When no straight position is clear it takes the one that crosses the least
+   * (the layout report names what it crosses, so the boxes are moved). `taken` are the links already on
+   * this pair: a new one keeps 21 px from where each of them sits, so the two never share a line. `exact`
+   * asks for one position only (no slide). Gives the path, whether it is straight (always) and clear, `bow`
+   * (always 0, kept for the pair bookkeeping) and where it sits (`offset`, px along `normal`).
    */
   type Taken = { offset: number; bow: number };
   const routeLink = (
@@ -907,19 +972,20 @@ export function makeFx(tl: gsap.core.Timeline, sceneId: string, sfx: SfxEvent[],
     for (const off of usable) {
       if (straightClear(off)) return { d: line(off), straight: true, clear: true, bow: 0, offset: off, normal: shift };
     }
-    // a bow round what is in the way, from the free place nearest the middle
-    const base = usable[0] ?? 0;
-    const e = endsAt(base);
-    const sizes = [0.1, 0.16, 0.24, 0.34, 0.46, 0.6];
-    const tries: number[] = [];
-    if (o.sideAsked) tries.push(...sizes.map((k) => s * k), ...sizes.map((k) => -s * k));
-    else for (const k of sizes) tries.push(s * k, -s * k);
-    for (const k of tries) {
-      if (taken.some((t) => t.bow === Math.sign(k))) continue;
-      const c = curve(e.p0, e.p1, k * len);
-      if (clearOf(c.pts)) {
-        const d = `M ${r1(e.p0.x)} ${r1(e.p0.y)} C ${r1(c.c1.x)} ${r1(c.c1.y)}, ${r1(c.c2.x)} ${r1(c.c2.y)}, ${r1(e.p1.x)} ${r1(e.p1.y)}`;
-        return { d, straight: false, clear: true, bow: Math.sign(k), offset: base, normal: shift };
+    // Arrows never bend (the user's rule: straight, always). When no straight line along the facing sides is
+    // clear, it takes the straight line that crosses the least (fewest samples in the way), the middle on a
+    // tie; the layout report names what it still crosses, so the boxes get moved instead.
+    const blocked = (off: number) => {
+      const e = endsAt(off);
+      return curve(e.p0, e.p1, 0).pts.filter((q) => !onStage(q) || clear.some((b) => inBox(q, b, 8))).length;
+    };
+    let base = usable[0] ?? 0;
+    let least = Infinity;
+    for (const off of usable) {
+      const n = blocked(off);
+      if (n < least) {
+        least = n;
+        base = off;
       }
     }
     return { d: line(base), straight: true, clear: false, bow: 0, offset: base, normal: shift };
@@ -1203,11 +1269,11 @@ export function makeFx(tl: gsap.core.Timeline, sceneId: string, sfx: SfxEvent[],
       }
     },
     /**
-     * A red-pen arrow from one element to another: a straight line between their facing sides. Returns the
-     * path (fx.flow can run packets on it). It bows only to get round something in its way (words or a card
-     * on the straight line), by the least amount that clears; `bend` only says which way round (positive: up
-     * for boxes side by side, right for boxes one above the other; negative the other way), its size is not
-     * used. A second link on the same pair (a request and its reply) runs beside the first, 26 px apart.
+     * A red-pen arrow from one element to another: always a straight line between their facing sides. Returns
+     * the path (fx.flow can run packets on it). When words or a card sit on the line it slides along the
+     * sides to a clear straight line; `bend` only says which way to look first (positive: up for boxes side
+     * by side, right for boxes one above the other; negative the other way). It never curves. A second link
+     * on the same pair (a request and its reply) runs beside the first, 26 px apart.
      */
     link(fromEl: Element, toEl: Element, at: number, opts: { bend?: number; seconds?: number } = {}) {
       const asked = Number(opts.bend);
@@ -1344,8 +1410,15 @@ export function makeFx(tl: gsap.core.Timeline, sceneId: string, sfx: SfxEvent[],
      * rounded loop 12 px clear of a card, or of the words themselves for plain text. When that would cross
      * other words or another card, it is drawn tighter (down to 5 px) until it doesn't; the layout report
      * names any loop that still does (then move things apart).
+     *
+     * A ring is a highlight, so it clears itself: it fades just before the next cue (the next phrase), never
+     * lingering over what comes after. The third argument is the draw time or the options; opts.until (a
+     * scene time, e.g. cue(5)) holds it longer, opts.keep: true keeps it. fx.exit on it still works.
      */
-    circle(els: Element | Element[], at: number, seconds = 0.5) {
+    circle(els: Element | Element[], at: number, secondsOrOpts: number | (HighlightOpts & { seconds?: number }) = 0.5, more: HighlightOpts = {}) {
+      const o: HighlightOpts & { seconds?: number } = typeof secondsOrOpts === "object" && secondsOrOpts ? secondsOrOpts : more;
+      const seconds = typeof secondsOrOpts === "number" ? secondsOrOpts : Number(o.seconds ?? 0.5) || 0.5;
+      const end = highlightEnd(scene, at, seconds, o);
       const paths: SVGPathElement[] = [];
       for (const el of list(els)) {
         // measured with the words it shows by then (a counter's final number, not the 0 it starts from)
@@ -1373,10 +1446,29 @@ export function makeFx(tl: gsap.core.Timeline, sceneId: string, sfx: SfxEvent[],
         });
         overlay().appendChild(path);
         drawPath(path, at, seconds);
+        if (end !== null) {
+          tl.to(path, { autoAlpha: 0, duration: 0.3, ease: "power1.in" }, end);
+          (path as HighlightPath).__until = end; // the sketch look fades its hand-drawn copy then too
+        }
         paths.push(path);
       }
       mark("circle", paths, at);
       return paths.length === 1 ? paths[0] : paths;
+    },
+    /**
+     * Dims elements to put the rest in the background (opacity 0.35 by default, opts.to), and brings them
+     * back by themselves just before the next cue, like fx.circle; opts.until (a scene time) or opts.keep:
+     * true change that. Use it instead of a plain opacity tween, which is never undone.
+     */
+    dim(els: Element | Element[], at: number, opts: HighlightOpts & { to?: number; seconds?: number } = {}) {
+      const all = list(els);
+      if (!all.length) return;
+      const seconds = Math.max(0.05, Number(opts.seconds ?? 0.3) || 0.3);
+      const to = Math.max(0, Math.min(1, Number(opts.to ?? 0.35)));
+      tl.to(all, { opacity: to, duration: seconds, ease: "power1.out" }, at);
+      const end = highlightEnd(scene, at, seconds, opts);
+      // brought back in fx.finish, once every exit is known: one that leaves first stays gone
+      if (end !== null) dims.push({ els: all, end });
     },
     /** A bar or a queue's fill growing from its start edge: the left (axis "x") or the bottom (axis "y"). */
     grow(els: Element | Element[], at: number, seconds = 0.6, axis: "x" | "y" = "x") {
@@ -1449,6 +1541,11 @@ export function makeFx(tl: gsap.core.Timeline, sceneId: string, sfx: SfxEvent[],
     /** Called by the player once the scene's script has run: turns the camera moves and the code bands
      *  (which scripts may add in any order) into tweens. */
     finish() {
+      for (const d of dims) {
+        const back = d.els.filter((el) => !goneBy(el, d.end + 0.3));
+        if (back.length) tl.to(back, { opacity: 1, duration: 0.3, ease: "power1.out" }, d.end);
+      }
+      dims.length = 0;
       const page = cam.parentElement;
       if (camMoves.length && page) {
         // The page's paper moves onto the camera, so a zoom takes the graph paper with it (it never shows

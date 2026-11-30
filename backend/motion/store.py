@@ -686,33 +686,68 @@ class Store:
     # ── brand kits ──
 
     def _seed_kits(self) -> None:
-        """The first run gets the two AlgoInsight looks (the brand and the graph paper)."""
-        if any(self.kits_dir.iterdir()):
-            self._upgrade_seed_kits()
-            return
+        """Each built-in kit (the two AlgoInsight looks, the two Zema Global ones) is added once. The first run
+        gets them all, and a kit added in a later version reaches an existing install too. A built-in kit the
+        user deleted stays deleted: `seeded-kits.json` (next to brand-kits, so the kit list never reads it)
+        remembers which kits this install was offered."""
+        offered_file = self.root / "seeded-kits.json"
+        offered = read_json(offered_file)
+        if isinstance(offered, dict) and isinstance(offered.get("ids"), list):
+            offered_ids = {str(i) for i in offered["ids"]}
+        elif any(p.is_dir() for p in self.kits_dir.iterdir()):
+            offered_ids = set(LEGACY_SEED_IDS)  # an install from before the list: it had the AlgoInsight kits
+        else:
+            offered_ids = set()
+        self._upgrade_seed_kits()
+        before = set(offered_ids) if offered_file.exists() else None
         for kit in SEED_KITS:
-            kit = json.loads(json.dumps(kit))
-            logo = kit.pop("_logoSeed", None)
-            icon = kit.pop("_iconSeed", None)
-            folder = self.kits_dir / kit["id"]
-            folder.mkdir(parents=True, exist_ok=True)
-            if logo and (SEED_DIR / logo).exists():
-                shutil.copyfile(SEED_DIR / logo, folder / ("logo" + Path(logo).suffix))
-                kit["logo"] = "logo" + Path(logo).suffix
-            if icon and (SEED_DIR / icon).exists():
-                shutil.copyfile(SEED_DIR / icon, folder / ("icon" + Path(icon).suffix))
-                kit["icon"] = "icon" + Path(icon).suffix
-            kit["createdAt"] = kit["updatedAt"] = now()
-            kit["seedVersion"] = SEED_VERSION
-            write_json(folder / "kit.json", kit)
+            if kit["id"] not in offered_ids and not (self.kits_dir / kit["id"]).exists():
+                self._write_seed_kit(kit)
+            offered_ids.add(kit["id"])
+        if offered_ids != before:
+            write_json(offered_file, {"ids": sorted(offered_ids)})
+
+    def _write_seed_kit(self, kit: dict) -> None:
+        """Writes one built-in kit and copies its logo and icon from the seed folder."""
+        kit = json.loads(json.dumps(kit))
+        logo = kit.pop("_logoSeed", None)
+        icon = kit.pop("_iconSeed", None)
+        folder = self.kits_dir / kit["id"]
+        folder.mkdir(parents=True, exist_ok=True)
+        if logo and (SEED_DIR / logo).exists():
+            shutil.copyfile(SEED_DIR / logo, folder / ("logo" + Path(logo).suffix))
+            kit["logo"] = "logo" + Path(logo).suffix
+        if icon and (SEED_DIR / icon).exists():
+            shutil.copyfile(SEED_DIR / icon, folder / ("icon" + Path(icon).suffix))
+            kit["icon"] = "icon" + Path(icon).suffix
+        kit["createdAt"] = kit["updatedAt"] = now()
+        kit["seedVersion"] = SEED_VERSION
+        write_json(folder / "kit.json", kit)
 
     def _upgrade_seed_kits(self) -> None:
-        """Kits seeded by an earlier version get the fields added since (theme, tagline, hand font, icon).
-        Only missing fields are filled; anything the user changed stays as it is."""
+        """Kits seeded by an earlier version catch up with the seed. One the user never edited (its updatedAt is
+        still its createdAt) takes the seed as it now is, logo and icon included: the built-in look itself
+        changed (the Zema Global kits now follow the Zema walkthrough film). One the user edited only gets the
+        fields it is missing; anything they changed stays as it is."""
         for seed in SEED_KITS:
             folder = self.kits_dir / seed["id"]
             kit = read_json(folder / "kit.json")
             if not kit or kit.get("seedVersion", 1) >= SEED_VERSION:
+                continue
+            if kit.get("updatedAt") == kit.get("createdAt"):
+                fresh = json.loads(json.dumps(seed))
+                for which in ("logo", "icon"):
+                    src = fresh.pop(f"_{which}Seed", None)
+                    if src and (SEED_DIR / src).exists():
+                        for old in folder.glob(which + ".*"):
+                            old.unlink()
+                        shutil.copyfile(SEED_DIR / src, folder / (which + Path(src).suffix))
+                        fresh[which] = which + Path(src).suffix
+                    else:
+                        fresh[which] = kit.get(which)
+                fresh["createdAt"] = fresh["updatedAt"] = kit.get("createdAt") or now()
+                fresh["seedVersion"] = SEED_VERSION
+                write_json(folder / "kit.json", fresh)
                 continue
             for key in ("theme", "tagline", "wordmark", "style", "background"):
                 if not kit.get(key) and seed.get(key):
@@ -2711,7 +2746,8 @@ class Store:
             if kit.get("background"):
                 lines.append("  background: set (var(--bg-image))")
             if kit.get("style"):
-                lines.append("  style notes: " + kit["style"].replace("\n", " ")[:600])
+                # the whole notes (a kit keeps up to 2000 characters): cut at 600, Claude never saw most of a look
+                lines.append("  style notes: " + kit["style"].replace("\n", " ")[:2000])
             ec = kit.get("endCard") or {}
             if ec.get("enabled"):
                 lines.append(f'  end card: headline "{ec.get("headline", "")}", cta "{ec.get("cta", "")}", url "{ec.get("url", "")}"')
@@ -2855,7 +2891,7 @@ DEFAULT_KIT = {
     "endCard": {"enabled": False, "headline": "", "cta": "", "url": ""},
 }
 
-SEED_VERSION = 3  # bump when the seed kits gain fields, so older installs are upgraded
+SEED_VERSION = 5  # bump when the seed kits change, so older installs are upgraded (see _upgrade_seed_kits)
 
 SEED_KITS = [
     {
@@ -2894,4 +2930,57 @@ SEED_KITS = [
         "style": "The AlgoInsight daily films: paper and ink on pale blue graph paper. Use the paper components (p-card, p-sticky, p-head, p-marked, p-note, p-arrow, p-stamp, p-badge, p-window) and the fx entrances. Thick ink edges and hard offset shadows, never soft shadows or gradients. Marker behind key words, red pen for asides, one sticker-like accent at a time. Blue graph paper and cool slate greys, never cream.",
         "endCard": {"enabled": True, "headline": "Your mentor from prep to offer", "cta": "Learn it properly at", "url": "algoinsight.io"},
     },
+    # The Zema Global look, taken from the Zema walkthrough film (publisher-walkthrough.mp4, made in the Zema
+    # design system): a pale blue-grey page with a faint dot grid, heavy Inter headlines in near-black ink, a
+    # small cobalt eyebrow, white cards with a hairline edge and a soft shadow, cobalt for the brand and the
+    # main flow, amber for the one highlight (the dot on a pill, a callout's leader line), JetBrains Mono for
+    # identifiers. Colours measured from the film's frames. The scenes build it from the kit's ui-* parts
+    # (kit/ui.ts). The logo and end card are AlgoInsight's (the user's choice).
+    {
+        "id": "zema-global",
+        "name": "Zema Global",
+        "builtin": True,
+        "theme": "plain",
+        "tagline": "",
+        "wordmark": "AlgoInsight",
+        "_logoSeed": "algoinsight-logo.png",
+        "_iconSeed": "algoinsight-icon.png",
+        "palette": {"bg": "#eef0f6", "surface": "#ffffff", "ink": "#0c0f18", "muted": "#555b66", "accent": "#1e3fd2", "accent2": "#f59e0b"},
+        "extras": {
+            "navy": "#1c3596", "tint": "#dcdef6", "border": "#e2e5ee", "dot": "#d6d9e1",
+            "good": "#16a34a", "warn": "#b45309", "bad": "#dc2626", "info": "#2563eb",
+            "lavender": "#b2bbff", "aquamarine": "#82fec3",
+        },
+        "fonts": {"display": "Inter", "body": "Inter", "mono": "JetBrains Mono"},
+        "radius": 12,
+        "motion": "smooth",
+        "background": "radial-gradient(circle, #d6d9e1 1.7px, transparent 2px) 0 0 / 36px 36px",
+        "style": "The Zema Global product walkthrough film. Every page is one of: (1) a title card: ui-eyebrow, ui-title, ui-sub, ui-meta on the left, a product screen (ui-app) on the right running off the edge; (2) a concept diagram: a ui-title sm headline top left, ui-card boxes on a d-grid with ui-mono names, ui-spark lines and ui-lines rows (ui-card top for the list that matters, ui-file for an output file), straight cobalt fx.link arrows, a muted ui-sub caption under each column; (3) a chapter card for each part: ui-chapter (the amber badge, Chapter n, a title revealed with fx.words, a sub); (4) product demo pages: one ui-app screen drawn in HTML (navy top bar and sidebar, ui-crumbs, ui-h, ui-tabs, ui-kpis, ui-table, ui-btn, ui-input, ui-modal over a ui-backdrop, ui-toast, ui-steps), read through the camera: fx.focus on the part being explained, fx.spotlight to grey the rest, fx.callout to name it in a few words, fx.cursor to move and click, fx.type into an input, fx.press on a button; (5) a closing card like the title card with a row of ui-pill features. The page is pale blue-grey with a faint dot grid (it comes with the kit); add no gradients, glows or textures. Cobalt var(--accent) is the brand colour; amber var(--accent2) is the one highlight (pill dots, callout leaders, the chapter badge). Motion is quiet and smooth: fades, short rises, slides, slow camera zooms; scenes change with fade; no pops, bounce, stamps or tears. Never the paper look's parts. Tone: professional, direct, neutral.",
+        "endCard": {"enabled": True, "headline": "Your mentor from prep to offer", "cta": "Learn it properly at", "url": "algoinsight.io"},
+    },
+    {
+        "id": "zema-global-navy",
+        "name": "Zema Global Navy",
+        "builtin": True,
+        "theme": "plain",
+        "tagline": "",
+        "wordmark": "AlgoInsight",
+        "_logoSeed": "algoinsight-logo-white.png",
+        "_iconSeed": "algoinsight-icon.png",
+        "palette": {"bg": "#0f182b", "surface": "#162037", "ink": "#e4e8ef", "muted": "#92a3bb", "accent": "#668beb", "accent2": "#f5b13d"},
+        "extras": {
+            "navy": "#103a8f", "tint": "#1d2a4a", "border": "#2c3a55", "dot": "#24304a",
+            "good": "#4bce97", "warn": "#e2b203", "bad": "#f87168", "info": "#85b8ff",
+            "lavender": "#949dfe", "aquamarine": "#2da37a",
+        },
+        "fonts": {"display": "Inter", "body": "Inter", "mono": "JetBrains Mono"},
+        "radius": 12,
+        "motion": "smooth",
+        "background": "radial-gradient(circle, #24304a 1.7px, transparent 2px) 0 0 / 36px 36px",
+        "style": "The Zema Global product walkthrough film in its dark mode: the same pages (a title card with a product screen, concept diagrams of ui-card boxes on a d-grid with straight fx.link arrows, ui-chapter cards with fx.words, product demo pages of one ui-app screen read through fx.focus, fx.spotlight, fx.callout, fx.cursor, fx.type and fx.press, a closing card with ui-pill features) on a deep navy page with a faint dot grid; add no gradients, glows or textures. Cobalt var(--accent) is the brand colour; amber var(--accent2) the one highlight. Motion is quiet and smooth: fades, short rises, slides, slow camera zooms; scenes change with fade; no pops, bounce, stamps or tears. Never the paper look's parts. Tone: professional, direct, neutral.",
+        "endCard": {"enabled": True, "headline": "Your mentor from prep to offer", "cta": "Learn it properly at", "url": "algoinsight.io"},
+    },
 ]
+
+# Built-in kits an install got before it kept the list of kits it was offered (seeded-kits.json).
+LEGACY_SEED_IDS = ("algoinsight", "algoinsight-paper")

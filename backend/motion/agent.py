@@ -115,6 +115,17 @@ def _fmt_seconds(x: float) -> str:
     return f"{x:.1f}".rstrip("0").rstrip(".") + " s"
 
 
+KIT_WORDS = re.compile(r"\b(brand\s*kits?|brand|kits?|themes?)\b", re.I)
+KIT_CHANGE = re.compile(r"\b(switch|change|use|make|try|move|turn)\b[^.?!\n]{0,40}\b(looks?|styles?|colou?rs?|palette|fonts?|logo)\b", re.I)
+
+
+def asks_for_kit_change(text: str) -> bool:
+    """True when the user's message talks about the brand kit or theme, or asks to change the look, the
+    colours, the fonts or the logo: only then may Claude switch or create the video's kit."""
+    t = text or ""
+    return bool(KIT_WORDS.search(t) or KIT_CHANGE.search(t))
+
+
 class Agent:
     def __init__(self, store: Store, renderer: rd.RenderService, hub: Hub, exports: Exports):
         self.store = store
@@ -123,6 +134,8 @@ class Agent:
         self.exports = exports
         self._client: anthropic.Anthropic | None = None
         self._turns: dict[str, threading.Event] = {}  # project id -> stop flag of the running turn
+        # project id -> whether the user's message for the running turn asks to change the brand kit
+        self._kit_asked: dict[str, bool] = {}
         self._lock = threading.Lock()
         self._slots = threading.BoundedSemaphore(MAX_ACTIVE_TURNS)
 
@@ -162,6 +175,7 @@ class Agent:
                 raise StoreError("Claude is still working on this video.", 409)
             stop = threading.Event()
             self._turns[pid] = stop
+            self._kit_asked[pid] = bool(choice) or asks_for_kit_change(text)
         settings = project.get("settings") or {}
         model = req.get("model") or settings.get("model") or DEFAULT_MODEL
         effort = req.get("effort") or settings.get("effort") or DEFAULT_EFFORT
@@ -238,6 +252,7 @@ class Agent:
             self.hub.flush(pid)
             with self._lock:
                 self._turns.pop(pid, None)
+                self._kit_asked.pop(pid, None)
             self._slots.release()
             self.hub.emit(pid, {"op": "running", "running": False})
 
@@ -384,6 +399,7 @@ class Agent:
             self.hub.flush(pid)
             with self._lock:
                 self._turns.pop(pid, None)
+                self._kit_asked.pop(pid, None)
             self._slots.release()
             self.hub.emit(pid, {"op": "running", "running": False})
 
@@ -733,6 +749,20 @@ class Agent:
             said = r.get("text") or ""
             out.append({"type": "text", "text": f"[{ref_clock(r['t'])}] {r['asset']}: " + (f'"{said}"' if said else "(no speech)")})
         return out, f"Looked at {len(shown)} screenshot{'s' if len(shown) != 1 else ''} of the source ({span})"
+
+    def _kit_guard(self, pid: str, new_id: str | None) -> None:
+        """The video's brand kit is the user's choice: Claude keeps it unless the user's message asks for another
+        kit (or picked a style card). Switching on its own made a video chosen in Zema Global come out in the
+        AlgoInsight paper look. A video with no kit yet may get one."""
+        current = (self.store.get_project(pid) or {}).get("brandKitId")
+        if not current or not self.store.get_kit(current) or current == new_id or self._kit_asked.get(pid):
+            return
+        name = (self.store.get_kit(current) or {}).get("name", current)
+        raise StoreError(
+            f'This video uses the brand kit "{name}", which the user chose. Keep it: build every scene in its look '
+            f"(its palette, fonts, background and style notes; the paper look's components belong to the paper theme only). "
+            f"Change the kit only when the user asks for another one."
+        )
 
     def _tool(self, pid: str, name: str, a: dict) -> tuple[object, str]:
         """Runs one tool. Returns (tool_result content, the label the chat shows)."""
@@ -1104,6 +1134,7 @@ class Agent:
             return out, f"Read the brand of {urllib.parse.urlsplit(info['source']['url']).hostname}"
 
         if name == "save_brand_kit":
+            self._kit_guard(pid, None)
             data = {k: a.get(k) for k in ("name", "palette", "extras", "fonts", "radius", "motion", "background", "style", "endCard") if a.get(k) is not None}
             kit = s.create_kit(data, a.get("baseKitId") if isinstance(a.get("baseKitId"), str) else None)
             note = ""
@@ -1126,6 +1157,7 @@ class Agent:
 
         if name == "use_brand_kit":
             kid = self._str(a, "id")
+            self._kit_guard(pid, kid)
             kit = s.get_kit(kid)
             if not kit:
                 raise StoreError("No such kit. Kits: " + ", ".join(f'{k["id"]} ({k["name"]})' for k in s.list_kits()))
@@ -1143,7 +1175,7 @@ class Agent:
 
 # gaps and late come from the player's timing check (audit_video): stretches where nothing moves while the
 # voice talks, and elements that arrive after the phrase that should bring them has gone by
-ISSUE_KEYS = ("errors", "offStage", "outsideSafe", "inZone", "overlaps", "crowded", "overflow", "smallText", "gaps", "late", "handChart", "penOver", "curvedArrow")
+ISSUE_KEYS = ("errors", "offStage", "outsideSafe", "inZone", "overlaps", "crowded", "overflow", "smallText", "gaps", "late", "handChart", "penOver", "curvedArrow", "misaligned")
 
 
 def _issue_count(diag: dict) -> int:
@@ -1177,6 +1209,17 @@ def _late_text(x: dict) -> str:
     return f"{who} arrives late: {pinned} {where}; {fix}"
 
 
+def _misaligned_text(items: list, limit: int) -> str:
+    """Boxes a few px out of line: "api + db 12 px off their row"."""
+    out = []
+    for x in items[:limit]:
+        try:
+            out.append(f'{x["a"]} + {x["b"]} {x["px"]} px off their {x.get("axis", "row")}')
+        except (KeyError, TypeError):
+            continue
+    return ", ".join(out)
+
+
 def _diag_line(d: dict) -> str:
     bits = []
     for gap in d.get("gaps") or []:
@@ -1204,6 +1247,8 @@ def _diag_line(d: dict) -> str:
         )
     if d.get("curvedArrow"):
         bits.append("curved arrow drawn by hand: draw it straight (M x y L x y) or as an elbow (" + ", ".join(d["curvedArrow"][:4]) + ")")
+    if d.get("misaligned"):
+        bits.append("almost in line but not (put them in one d-grid, or give them the same top or centre): " + _misaligned_text(d["misaligned"], 4))
     if d.get("overflow"):
         bits.append(
             "words run into the box's padding or edge (size the box to its words, or shorten them): "
@@ -1232,6 +1277,8 @@ def _diag_text(sid: str, at: float, d: dict, head: str | None = None, max_words:
         lines.append("Overlapping text: " + ", ".join(" + ".join(p) for p in d["overlaps"][:8]))
     if d.get("smallText"):
         lines.append("Text too small: " + ", ".join(f'{x["id"]} ({x["px"]}px)' for x in d["smallText"][:8]))
+    if d.get("misaligned"):
+        lines.append("Almost in line but not (put them in one d-grid, or give them the same top or centre): " + _misaligned_text(d["misaligned"], 8))
     lines.append(f"Words on screen: {d.get('words', 0)}" + (f" (over {max_words})" if d.get("words", 0) > max_words else ""))
     visible = d.get("visible") or []
     if visible:
