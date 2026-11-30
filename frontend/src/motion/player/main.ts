@@ -119,13 +119,36 @@ function startPreview() {
     }
   });
 
+  // The scenes are built laid out (runtime.build), and a frame the editor hides (display:none) has no size, so
+  // nothing in it is laid out: scenes built then measured every box as 0 x 0. A carried tag came out a hundred
+  // times too big over its page turn (its size at rest read as nothing), and rings, links and camera moves are
+  // measured the same way. So a load waits until the frame has a size again (showing it fires resize; the timer
+  // is a backstop), and a load that a newer one replaced while it waited is skipped.
+  const sized = () => window.innerWidth > 0 && window.innerHeight > 0;
+  const untilSized = () =>
+    sized()
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => {
+          const check = () => {
+            if (!sized()) return;
+            window.removeEventListener("resize", check);
+            clearInterval(timer);
+            resolve();
+          };
+          const timer = setInterval(check, 250);
+          window.addEventListener("resize", check);
+        });
   let loading = Promise.resolve();
+  let latestLoad = 0;
   window.addEventListener("message", (e: MessageEvent<ToPlayer>) => {
     if (e.source !== window.parent || !e.data || typeof e.data !== "object") return;
     const msg = e.data;
     if (msg.type === "load") {
+      const mine = ++latestLoad;
       // loads run one after another, so a quick second edit never races the first
       loading = loading.then(async () => {
+        await untilSized();
+        if (mine !== latestLoad) return; // a newer bundle came while this one waited: build only that
         const res = await runtime.load(msg.bundle);
         fit();
         post({ type: "loaded", version: res.version, duration: res.duration, errors: res.errors, sfx: runtime.sfx() });

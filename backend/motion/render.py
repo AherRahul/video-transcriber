@@ -38,7 +38,9 @@ from typing import Callable
 
 from . import voice as vc
 
-RUNTIME_VERSION = "8"  # bump when the player changes how a frame looks, so cached scene files are redone
+RUNTIME_VERSION = "9"  # bump when the player changes how a frame looks, so cached scene files are redone
+# 9: the cast's shoes are one mirrored sneaker (the left one had folded over itself); a person hidden by the
+#    player (under a page change's carried copy) hides whole (its face and front arms no longer stay behind)
 # 8: fx.link arrows are straight (they bow only to get round words or a card, and a pair runs side by side);
 #    fx.circle loops hug their target instead of an ellipse through its corners that ran over its neighbours
 # 7: the camera keeps the page's top content below the header (a zoom pushed rows over the logo, label

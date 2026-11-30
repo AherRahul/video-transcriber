@@ -169,7 +169,7 @@ export default function VideoSettings({ view, disabled, onPatch }: Props) {
           id="mo-target"
           type="number"
           min={0.2}
-          max={45}
+          max={90}
           step={0.5}
           value={minutes}
           disabled={lock}

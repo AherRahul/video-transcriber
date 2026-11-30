@@ -61,6 +61,8 @@ export type BundleScene = {
   label: string;
   part: string;
   narration: string;
+  /** who reads the narration: "" (or missing) for the narrator, else a cast id ("arjun") in a dialogue */
+  speaker?: string;
   hold: number;
   /** when the voice starts (after the page change) */
   lead: number;
@@ -361,8 +363,17 @@ export type Pronunciation = { written: string; spoken: string };
 
 export type VoiceJob = { id: string; state: "queued" | "running" | "done" | "error" | "cancelled"; done: number; total: number; chars: number; message: string };
 
+/** A person who speaks in the video in their own voice (a dialogue), and the ElevenLabs voice picked for them. */
+export type Speaker = { id: string; label: string; scenes: number; voice: { id: string; name: string } | null };
+
+/** A voice in the user's ElevenLabs account (to pick a speaker's voice from). */
+export type ElevenVoice = { id: string; name: string; labels: Record<string, string>; previewUrl: string | null };
+
 export type VoiceStatus = {
   voice: { id: string; name: string; model: string };
+  speakers: Speaker[];
+  /** speakers with no voice yet: Generate voice is refused until each has one */
+  missingSpeakers: string[];
   scenes: { id: string; name: string; state: "voiced" | "ready" | "changed" | "none"; words: number; chars: number; seconds: number }[];
   charsNeeded: number;
   voiced: number;

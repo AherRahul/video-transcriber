@@ -24,6 +24,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -44,6 +45,129 @@ TAG_RE = re.compile(r"<[^>]+>")
 # from their own runs) instead of making it up. The user replaces each with their words before the script
 # is approved; the voice never reads one.
 SLOT_RE = re.compile(r"\[\[\s*you\s*:\s*(.*?)\s*\]\]", re.IGNORECASE | re.DOTALL)
+
+
+# ── speakers: a scene read by a person in the story, in that person's own voice ──
+# A scene's "speaker" is empty (the narrator reads it, in the project's voice) or a cast id like "arjun"
+# (a dialogue: an interview, a conversation). Each speaker gets their own ElevenLabs voice in the project's
+# "voices" map; the model and the read (stability, similarity...) stay the narrator's, so every voice in a
+# video sounds equally steady. A speaker without a voice is never voiced in the narrator's instead: the voice
+# job asks for one first, so no clip is paid for in the wrong voice.
+SPEAKER_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}$")
+VOICE_ID_RE = re.compile(r"^[A-Za-z0-9]{8,40}$")
+
+
+def clean_speaker(value) -> str:
+    """'' for the narrator (also for 'narrator' or 'none'), else the cast id in lower case. Raises ValueError
+    for anything that can't be an id."""
+    v = str(value or "").strip().lower()
+    if v in ("", "narrator", "none"):
+        return ""
+    if not SPEAKER_RE.match(v):
+        raise ValueError(f'"{value}" is not a speaker: use a cast id like arjun or meera, or leave it empty for the narrator')
+    return v
+
+
+# Inside one scene the voice can change: <as meera/> hands the narration to Meera until the next mark, and
+# <as narrator/> gives it back. The text before the first mark is the scene's speaker's. A scene can then hold a
+# whole exchange (a question and its answer) instead of one scene per line. Each turn is voiced in its own voice and
+# the clips are joined into one, with a short pause between turns, so cues and captions work as before. Narration
+# without marks is one turn: the same text, the same hash and the same audio as before marks existed.
+AS_RE = re.compile(r"<\s*as\s+([^>]*?)\s*/?\s*>", re.IGNORECASE)  # the whole id, so a bad one is caught
+TURN_GAP = 0.35  # seconds of silence between two speakers: the beat before someone answers
+
+
+def turns(narration: str, speaker: str = "") -> list[tuple[str, str]]:
+    """The narration split where the voice changes: [(speaker, part of the narration)] in order, the first part
+    `speaker`'s (the scene's). Parts without words are dropped, and neighbours with the same speaker merge.
+    Raises ValueError for a mark whose id can't be a cast id."""
+    text = narration or ""
+    raw, cur, last = [], speaker or "", 0
+    for m in AS_RE.finditer(text):
+        raw.append((cur, text[last:m.start()]))
+        cur = clean_speaker(m.group(1))
+        last = m.end()
+    raw.append((cur, text[last:]))
+    out: list[tuple[str, str]] = []
+    for sp, part in raw:
+        if not words(caption_text(part)):
+            continue
+        if out and out[-1][0] == sp:
+            out[-1] = (sp, out[-1][1] + " " + part)
+        else:
+            out.append((sp, part))
+    return out
+
+
+def spoken_turns(narration: str, table: list[dict], speaker: str = "") -> list[tuple[str, str]]:
+    """[(speaker, the text that speaker's voice is sent)] for each turn; joined with spaces they make spoken()'s text."""
+    return [(sp, t) for sp, t in ((sp, spoken(part, table)[0]) for sp, part in turns(narration, speaker)) if t]
+
+
+def turns_hash(parts: list[tuple[dict, str]]) -> str:
+    """The clip key of a narration in several voices: each turn's voice and text, and the pause between turns."""
+    key = json.dumps([[v["id"], v["model"], v["settings"], t] for v, t in parts] + [["turn-gap", TURN_GAP]], sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+
+
+def join_turns(clips: list[tuple[bytes, list[float], str]], ffmpeg_dir: str | None, gap: float = TURN_GAP) -> tuple[bytes, list[float]]:
+    """One clip from several turns' clips [(mp3, character times, text)], in order, with `gap` seconds of silence
+    between them. Each turn's character times move by where it starts; the space between two turns takes the next
+    turn's start, so the times line up with the turns' texts joined by spaces."""
+    if not ffmpeg_dir:
+        raise VoiceError("FFmpeg is needed to join the speakers' voices into one clip, and it wasn't found.")
+    exe = Path(ffmpeg_dir) / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    with tempfile.TemporaryDirectory(prefix="turns-") as tmp:
+        folder = Path(tmp)
+        inputs, starts, times, start = [], [], [], 0.0
+        for i, (audio, char_times, text) in enumerate(clips):
+            f = folder / f"t{i}.mp3"
+            f.write_bytes(audio)
+            seconds = probe_seconds(f, ffmpeg_dir) or (max(char_times) + 0.3 if char_times else estimate_seconds(text))
+            if i > 0:
+                times.append(round(start, 3))  # the space before this turn
+            ct = char_times if len(char_times) == len(text) else [seconds * k / max(1, len(text)) for k in range(len(text))]
+            times += [round(start + t, 3) for t in ct]
+            inputs.append(f)
+            starts.append(start)
+            start += seconds + gap
+        out = folder / "joined.mp3"
+        args = [str(exe), "-hide_banner", "-loglevel", "error", "-y"]
+        for f in inputs:
+            args += ["-i", str(f)]
+        args += ["-f", "lavfi", "-t", f"{gap:.3f}", "-i", "anullsrc=r=44100:cl=mono"]
+        silence = len(inputs)
+        chain, labels = [], []
+        for i in range(len(inputs)):
+            chain.append(f"[{i}:a]aformat=sample_rates=44100:channel_layouts=mono[a{i}]")
+            if i > 0:
+                labels.append(f"[s{i}]")
+            labels.append(f"[a{i}]")
+        # one copy of the silence for each gap
+        gaps = len(inputs) - 1
+        if gaps:
+            chain.append(f"[{silence}:a]aformat=sample_rates=44100:channel_layouts=mono,asplit={gaps}" + "".join(f"[s{i}]" for i in range(1, len(inputs))) if gaps > 1
+                         else f"[{silence}:a]aformat=sample_rates=44100:channel_layouts=mono[s1]")
+        chain.append("".join(labels) + f"concat=n={len(labels)}:v=0:a=1[out]")
+        args += ["-filter_complex", ";".join(chain), "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "128k", str(out)]
+        try:
+            subprocess.run(args, capture_output=True, text=True, timeout=300, check=True)
+        except subprocess.CalledProcessError as err:
+            raise VoiceError(f"Joining the speakers' voices failed: {err.stderr[-300:]}") from err
+        except (OSError, subprocess.SubprocessError) as err:
+            raise VoiceError(f"Joining the speakers' voices failed: {err}") from err
+        return out.read_bytes(), times
+
+
+def speaker_voice(base: dict, voices: dict | None, speaker: str) -> dict | None:
+    """The voice a scene is read in: the narrator's (base) when it has no speaker; for a speaker, base with that
+    speaker's voice id and name, or None when the speaker has no voice yet."""
+    if not speaker:
+        return base
+    v = (voices or {}).get(speaker) or {}
+    if not v.get("id"):
+        return None
+    return {**base, "id": v["id"], "name": v.get("name") or speaker}
 
 
 def slots(narration: str) -> list[str]:
@@ -119,8 +243,14 @@ def check_narration(narration: str) -> list[str]:
     """The daily films' voice rules: what in a narration would be read wrong or sound written. A place left
     for the user's own words ([[you: ...]]) is not narration yet, so it isn't checked."""
     narration = SLOT_RE.sub(" ", narration or "")
-    text = CUE_RE.sub(" ", narration)
     out = []
+    for m in AS_RE.finditer(narration):
+        try:
+            clean_speaker(m.group(1))
+        except ValueError:
+            out.append(f'A voice change <as {m.group(1)}/> needs a cast id (like <as meera/>), or <as narrator/>.')
+    narration = AS_RE.sub(" ", narration)  # a voice change is a mark, not text
+    text = CUE_RE.sub(" ", narration)
     for rx, what in NARRATION_RULES:
         if rx.search(text):
             out.append(f"Narration has {what}.")
@@ -331,6 +461,30 @@ def to_vtt(cues: list[dict]) -> str:
 
 def api_key() -> str | None:
     return os.environ.get("ELEVENLABS_API_KEY") or None
+
+
+def list_voices(timeout: float = 20) -> list[dict]:
+    """The voices in the user's ElevenLabs account (their own and the ones they added from the library), for
+    picking a speaker's voice: [{id, name, labels, previewUrl}]. Reading the list costs no characters."""
+    key = api_key()
+    if not key:
+        raise VoiceError("No ElevenLabs key: put ELEVENLABS_API_KEY=... in backend\\.env, then restart the app.")
+    req = urllib.request.Request("https://api.elevenlabs.io/v1/voices", headers={"xi-api-key": key, "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as res:  # noqa: S310 - fixed https endpoint
+            data = json.loads(res.read())
+    except urllib.error.HTTPError as err:
+        if err.code in (401, 403):
+            raise VoiceError("this ElevenLabs key may make speech but not read the voice list (its permissions)") from err
+        raise VoiceError(f"ElevenLabs error {err.code} listing the voices") from err
+    except (urllib.error.URLError, TimeoutError) as err:
+        raise VoiceError(f"Could not reach ElevenLabs: {err}") from err
+    out = []
+    for v in data.get("voices") or []:
+        if v.get("voice_id"):
+            labels = v.get("labels") or {}
+            out.append({"id": v["voice_id"], "name": v.get("name") or v["voice_id"], "labels": {k: str(x) for k, x in labels.items()}, "previewUrl": v.get("preview_url")})
+    return sorted(out, key=lambda x: x["name"].lower())
 
 
 def synthesize(text: str, voice: dict | None = None, timeout: float = 180) -> tuple[bytes, list[float]]:

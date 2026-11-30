@@ -302,7 +302,7 @@ def install(app: FastAPI, dist_dir: Path, find_ffmpeg, references=None) -> None:
     @r.put("/projects/{pid}/scenes/{sid}")
     def edit_scene(pid: str, sid: str, body: dict = Body(...)) -> dict:
         not_running(pid)
-        fields = {k: body[k] for k in ("props", "duration", "transition", "source", "name", "narration", "label", "part", "hold") if k in body}
+        fields = {k: body[k] for k in ("props", "duration", "transition", "source", "name", "narration", "label", "part", "speaker", "hold") if k in body}
         if not fields:
             raise StoreError("Nothing to change.")
         snapshot_for_edit(pid, f"scene {sid}")
@@ -479,6 +479,22 @@ def install(app: FastAPI, dist_dir: Path, find_ffmpeg, references=None) -> None:
     def voice_cancel(pid: str) -> dict:
         voices.cancel(pid)
         return {"ok": True}
+
+    @r.put("/projects/{pid}/voices")
+    def put_voices(pid: str, body: dict = Body(...)) -> dict:
+        """The speakers' voices: {voices: {speaker: {id, name}}}; an empty id removes one."""
+        not_running(pid)
+        p = store.set_voices(pid, body.get("voices") or {})
+        hub.project_changed(pid, p["version"])
+        return {**store.voice_status(pid), "job": voices.status(pid), "pronunciations": p.get("pronunciations") or []}
+
+    @r.get("/elevenlabs/voices")
+    def elevenlabs_voices() -> dict:
+        """The voices in the user's ElevenLabs account, to pick a speaker's voice from (no characters used)."""
+        try:
+            return {"voices": vc.list_voices()}
+        except vc.VoiceError as err:
+            raise StoreError(str(err), 502) from err
 
     @r.put("/projects/{pid}/pronunciations")
     def put_pronunciations(pid: str, body: dict = Body(...)) -> dict:

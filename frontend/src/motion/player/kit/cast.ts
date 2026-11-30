@@ -15,7 +15,7 @@
 // export is the same.
 
 import type { Bundle } from "../../types";
-import { CROPS, FACES, POSES, personMarkup, setArms, setHead, type ToonSpec } from "./toon";
+import { CROPS, FACES, POSES, personMarkup, setArms, setHead, SHOWN, type ToonSpec } from "./toon";
 import type { KitAssets, KitCtx, KitModule } from "./types";
 
 type Person = { label: string; desc: string; spec: ToonSpec };
@@ -39,7 +39,7 @@ const poseName = (m: Manifest, name: string) => (POSES[name] ? name : m.aliases.
 /** Shows one layer of a kind (eyes, brows, mouth) at a time on the timeline. */
 function showLayer(ctx: KitCtx, svg: Element, kind: "eyes" | "brows" | "mouth", name: string, at: number) {
   for (const g of Array.from(svg.querySelectorAll<SVGGElement>(`[data-${kind}]`))) {
-    ctx.tl.set(g, { visibility: g.getAttribute(`data-${kind}`) === name ? "visible" : "hidden" }, at);
+    ctx.tl.set(g, { visibility: g.getAttribute(`data-${kind}`) === name ? SHOWN : "hidden" }, at); // inherit: hidden with its person
   }
 }
 

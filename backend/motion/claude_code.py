@@ -172,6 +172,9 @@ class ClaudeCodeTurn:
             cwd=str(self.store._dir(self.pid)),
             env={"ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": ""},  # use the Claude Code login, never the API key
             max_turns=400,
+            # A frame or screenshot the agent looks at comes back as one JSON line; the SDK's 1 MB default cut long
+            # turns off mid-review ("JSON message exceeded maximum buffer size of 1048576 bytes").
+            max_buffer_size=16 * 1024 * 1024,
             stderr=lambda line: stderr_tail.append(line[-300:]) if len(stderr_tail) < 50 else None,
         )
         interrupted = False

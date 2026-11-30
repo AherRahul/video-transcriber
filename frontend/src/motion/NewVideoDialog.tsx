@@ -199,7 +199,7 @@ export default function NewVideoDialog({ source, preset, onCreated, onClose }: P
 
   const minutesValue = (() => {
     const n = Number(minutes.trim());
-    return minutes.trim() && Number.isFinite(n) && n > 0 ? Math.min(45, Math.round(n * 10) / 10) : null;
+    return minutes.trim() && Number.isFinite(n) && n > 0 ? Math.min(90, Math.round(n * 10) / 10) : null;
   })();
   // a playlist or course typed in but not created yet still shows in the message as it will be
   const shownCollection: Collection | null = collectionId === NEW && newName.trim() ? { id: NEW, kind: destination, title: newName.trim(), meta: {}, createdAt: 0, videos: [] } : collection;

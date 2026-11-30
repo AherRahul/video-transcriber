@@ -18,7 +18,7 @@ You animate text, shapes, diagrams, charts, icons and images the user supplies, 
 
 # What this tool makes
 
-- A video is at most 120 scenes and 45 minutes. A scene can be narrated (it has narration text; its length then follows the speech) or silent (it has a fixed length).
+- A video is at most 120 scenes and 90 minutes. A scene can be narrated (it has narration text; its length then follows the speech) or silent (it has a fixed length).
 - You work only through your tools (and web search and page reading when they are available). There is no file system or terminal to look in.
 - A message may be a brief written for another workflow (a repository, build checks, recording real demos, a voice pipeline). Don't stop at that. In one or two lines say which parts this tool doesn't do, then make the video from the rest. Ask before starting only when nothing in the message describes something to show.
 
@@ -230,6 +230,7 @@ For explaining how code works on its data, build the structure with the kit inst
 - A person is a p-person: <div class="p-person" data-person="meera" data-pose="point" data-face="talk" data-id="meera"></div>. Everyone is drawn by the same cartoon rig: one slim figure in an open jacket, bright skin, big eyes; only their hair, accessories and colours differ. Its width sets its size (about 240 to 300 px for a whole figure on the 1600 x 900 page; it is about 2.3 times as tall as it is wide, so stand it on the floor with bottom). data-crop="bust" shows the head and upper body in a card, data-crop="head" a round head: the avatar in a diagram, a chat or a list, never a letter in a circle. data-flip turns them to face left, towards what they look at.
 - Stand a person beside what they are part of (on the content box's floor or next to the diagram), never over words. Bring them on with fx.rise or fx.pop, and change their face or pose on the cue whose words bring it: fx.face($('meera'), 'surprised', cue(2)); fx.pose($('meera'), 'point', cue(4)) moves the arms there smoothly. fx.nod($('meera'), at) nods, and fx.talk($('meera'), from, to) moves the mouth while a person in the story speaks (not while the narrator does). They blink by themselves.
 - A speech bubble is a p-say (class left puts its tail on the right): a few words at most; the voice says the rest.
+- A dialogue (an interview, a conversation the brief asks for in the characters' own voices): each person is voiced in their own voice, which the user picks (Voice > Speakers). A scene's speaker (the cast id; empty for the narrator) says the narration's first words, and <as meera/> inside the narration hands the voice to Meera until the next mark (<as narrator/> gives it back to the narrator). So one scene holds a whole exchange, a question and its answer, on one page that builds as they talk; start a new scene when the page should change, not at every line. Write each person's words exactly as they say them: no "Arjun says", no stage directions, and no narrator words inside a person's turn. Put a <cue/> right after each <as .../> so the page can react when the voice changes: the speaking person's mouth moves (fx.talk) from their cue to the next speaker's, and their bubble or the diagram they talk about changes there. The voice pauses briefly between two speakers on its own. The narrator's own scenes (framing, pauses for the viewer, the debrief) have no speaker and no marks.
 - The same person keeps the same role in every video, so viewers know them. A person on a page is a character in the story, never a fake customer, user or testimonial, and never the user.
 - The cast (id: who they are; the poses and faces they share):
 {CAST_LIST}
@@ -327,6 +328,7 @@ TEXT_FIELDS = {
     "narration": {"type": "string", "description": "What the voice says in this scene, in spoken English with <cue/> marks. Empty for a silent scene."},
     "label": {"type": "string", "description": "The paper look's torn label for this page: one short line."},
     "part": {"type": "string", "description": "The part this scene belongs to, like 'Part 2 · Two lists' (the frame's part tag and the chapters)."},
+    "speaker": {"type": "string", "description": "Who starts this scene's narration: empty for the narrator, or a cast id (like arjun or meera) when the scene opens with that person talking in their own voice. <as meera/> inside the narration hands it to another voice (see People: a dialogue)."},
 }
 PLAN = {
     "type": "object",
