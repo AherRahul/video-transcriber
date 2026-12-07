@@ -1,8 +1,9 @@
 """
-The explainer kit's files as the backend reads them: the icon names and their search words, and the logo
-library's index (frontend/public/assets/motion/kit, written by frontend/scripts/build-kit-icons.mjs). Claude's
-find_icons searches them, and a scene that names an icon or logo the kit doesn't have is told so when it is
-written (the page would show an error box instead).
+The explainer kit's files as the backend reads them: the icon names and their search words, the logo
+library's index (frontend/public/assets/motion/kit, written by frontend/scripts/build-kit-icons.mjs) and the
+Excalidraw shape library (kit/shapes/shapes.json, written by frontend/scripts/build-kit-shapes.mjs). Claude's
+find_icons searches them, and a scene that names an icon, logo or shape the kit doesn't have is told so when it
+is written (the page would show an error box instead).
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ KIT_DIR = Path(__file__).resolve().parent.parent.parent / "frontend" / "public" 
 
 ICON_RE = re.compile(r"""data-icon\s*=\s*["']([^"'{}]+)["']""")
 LOGO_RE = re.compile(r"""data-logo\s*=\s*["']([^"'{}]+)["']""")
+SHAPE_RE = re.compile(r"""data-shape\s*=\s*["']([^"'{}]+)["']""")
 
 
 @lru_cache(maxsize=1)
@@ -30,6 +32,26 @@ def logo_index() -> dict[str, str]:
     """{"aws/s3": its name, ...}; empty when the kit's files are missing."""
     f = KIT_DIR / "logos" / "index.json"
     return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+
+
+@lru_cache(maxsize=1)
+def shape_index() -> dict[str, dict]:
+    """{shape id: {name, group, tags, texts, label}} for the shape library (ready-drawn Excalidraw shapes): texts
+    are its words in the order data-texts sets them, label the one data-label sets. Empty when the file is missing."""
+    f = KIT_DIR / "shapes" / "shapes.json"
+    if not f.exists():
+        return {}
+    out = {}
+    for s in json.loads(f.read_text(encoding="utf-8")).get("shapes", []):
+        texts = s.get("texts") or []
+        out[s["id"]] = {
+            "name": s.get("name", s["id"]),
+            "group": s.get("group", ""),
+            "tags": s.get("tags", ""),
+            "texts": [t for _, t in texts],
+            "label": dict(texts).get(s.get("label")),
+        }
+    return out
 
 
 # what people call the services in the logo library, so "database" finds aws/rds and "queue" finds aws/sqs
@@ -95,26 +117,40 @@ def _score(words: list[str], name: str, extra: list[str]) -> int:
 
 
 def find_icons(query: str, limit: int = 30) -> dict:
-    """The icons and logos that match the search words, best first: {icons: [(name, tags)], logos: [(name,
-    label)]}. An empty search lists the logo library and a starter set of icons for tech diagrams."""
+    """The icons, logos and library shapes that match the search words, best first: {icons: [(name, tags)],
+    logos: [(name, label)], shapes: [(id, name, words)]}. An empty search lists the logo library, a starter set
+    of icons for tech diagrams and the system design shapes."""
     words = [w for w in re.split(r"[\s,]+", (query or "").lower()) if w]
-    tags, logos = icon_tags(), logo_index()
+    tags, logos, shapes = icon_tags(), logo_index(), shape_index()
+
+    def as_row(sid: str) -> tuple[str, str, list[str]]:
+        return sid, shapes[sid]["name"], shapes[sid]["texts"]
+
     if not words:
         starter = ["smartphone", "laptop", "monitor", "server", "database", "hard-drive", "cloud", "globe", "network", "router", "split", "layers", "boxes", "container", "cpu", "memory-stick", "zap", "timer", "lock", "key", "shield-check", "user", "users", "mail", "message-square", "bell", "list-ordered", "git-branch", "terminal", "code", "bug", "brain", "bot", "sparkles", "file-text", "search", "filter", "chart-line", "gauge", "activity"]
-        return {"icons": [(n, tags.get(n, [])[:6]) for n in starter if n in tags], "logos": sorted(logos.items())}
+        return {
+            "icons": [(n, tags.get(n, [])[:6]) for n in starter if n in tags],
+            "logos": sorted(logos.items()),
+            "shapes": [as_row(sid) for sid, s in shapes.items() if s["group"] == "System design"],
+        }
     icons = sorted(((s, n) for n in tags if (s := _score(words, n, tags[n] + [ICON_WORDS.get(n, "")]))), key=lambda x: (-x[0], x[1]))
     found_logos = sorted(((s, n) for n, label in logos.items() if (s := _score(words, n, [label, LOGO_WORDS.get(n, "")]))), key=lambda x: (-x[0], x[1]))
+    found_shapes = sorted(
+        ((sc, sid) for sid, s in shapes.items() if (sc := _score(words, sid, [s["name"], s["tags"], s["group"]]))),
+        key=lambda x: (-x[0], x[1]),
+    )
     return {
         "icons": [(n, tags[n][:6]) for _, n in icons[:limit]],
         "logos": [(n, logos[n]) for _, n in found_logos[:limit]],
+        "shapes": [as_row(sid) for _, sid in found_shapes[:limit]],
     }
 
 
 def unknown_names(source: str) -> list[str]:
-    """Warnings for the icons and logos a scene names that the kit doesn't have (none when the kit's files are
-    missing, so an old checkout never refuses a scene)."""
+    """Warnings for the icons, logos and shapes a scene names that the kit doesn't have (none when the kit's
+    files are missing, so an old checkout never refuses a scene)."""
     out = []
-    tags, logos = icon_tags(), logo_index()
+    tags, logos, shapes = icon_tags(), logo_index(), shape_index()
     if tags:
         bad = sorted({n.strip() for n in ICON_RE.findall(source)} - set(tags))
         if bad:
@@ -123,6 +159,10 @@ def unknown_names(source: str) -> list[str]:
         bad = sorted({n.strip() for n in LOGO_RE.findall(source)} - set(logos))
         if bad:
             out.append("No logo " + ", ".join(f'"{b}"' for b in bad) + " in the library: find_icons lists them (like aws/s3, azure/aks, brands/redis). A product not in it is named in words.")
+    if shapes:
+        bad = sorted({n.strip() for n in SHAPE_RE.findall(source)} - set(shapes))
+        if bad:
+            out.append("No shape " + ", ".join(f'"{b}"' for b in bad) + " in the shape library: find_icons lists them (like relational-db, cache, load-balancer, flow-decision).")
     m = cast_manifest()
     people = m.get("people", {})
     if people:
@@ -143,6 +183,54 @@ def unknown_names(source: str) -> list[str]:
             if face and face.group(1) not in faces:
                 out.append(f'{p["label"]} has no face "{face.group(1)}": {", ".join(m["faces"])}.')
     return out
+
+
+# ── diagram components the library draws ──
+
+# a d-grid box drawn as a card with one of these icons is a component the shape library draws: the shape to use
+ICON_SHAPES = {
+    "server": "application-server", "server-cog": "application-server", "servers": "multi-instance-server",
+    "database": "relational-db", "database-backup": "relational-db", "cylinder": "cylinder",
+    "memory-stick": "cache", "database-zap": "cache",
+    "smartphone": "mobile-app", "tablet-smartphone": "mobile-app",
+    "monitor": "web-app", "app-window": "web-app", "laptop": "web-app",
+    "split": "load-balancer", "network": "load-balancer",
+    "list-ordered": "message-queue", "rows-3": "message-queue", "inbox": "message-queue", "mails": "message-queue",
+    "hard-drive": "object-storage", "archive": "archive", "snowflake": "cold-storage",
+    "cloud": "cloud", "globe": "cdn", "earth": "cdn",
+    "lock": "auth-iam", "key-round": "auth-iam",
+    "workflow": "pipeline", "user": "it-user", "users": "c4-person",
+}
+
+GRID_BOX_RE = re.compile(r"""<(\w+)([^>]*\bdata-cell\s*=\s*["'][^"']*["'][^>]*)>(.{0,400}?)</\1>""", re.S)
+DATA_ID_RE = re.compile(r"""data-id\s*=\s*["']([^"']+)["']""")
+
+
+def shape_hints(source: str) -> list[str]:
+    """One warning naming the d-grid boxes drawn as a card with an icon that the shape library draws, with the
+    shape for each (none when the library's file is missing, or the boxes are shapes already)."""
+    shapes = shape_index()
+    if not shapes:
+        return []
+    found = []
+    for m in GRID_BOX_RE.finditer(source):
+        attrs, inner = m.group(2), m.group(3)
+        if "data-shape" in attrs:
+            continue
+        icon = ICON_RE.search(inner) or ICON_RE.search(attrs)
+        shape = ICON_SHAPES.get(icon.group(1).strip()) if icon else None
+        if not shape or shape not in shapes:
+            continue
+        box = DATA_ID_RE.search(attrs)
+        found.append(f'{box.group(1) if box else "a box"} (icon {icon.group(1).strip()}): data-shape="{shape}"')
+    if not found:
+        return []
+    return [
+        "Diagram components drawn as a card with an icon where the shape library draws them; use the shape "
+        '(<div class="x-draw" data-cell="..." data-id="..." data-shape="..." data-label="...">, drawn in with fx.drawIn): '
+        + "; ".join(found[:8])
+        + "."
+    ]
 
 
 # ── the cast (frontend/public/assets/motion/kit/cast/cast.json; the player's rig draws them) ──

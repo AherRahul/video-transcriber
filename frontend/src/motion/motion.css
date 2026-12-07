@@ -2573,6 +2573,29 @@ input.bad {
   font-weight: 600;
 }
 
+/* the Social tab: the Instagram story at a quarter of its size, the WhatsApp post as it is pasted */
+.mo-dt-story {
+  display: block;
+  width: 270px;
+  max-width: 100%;
+  height: auto;
+  aspect-ratio: 9 / 16;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.mo-dt-pre {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
 .mo-settings-note ul {
   margin: 4px 0 0;
   padding-left: 18px;

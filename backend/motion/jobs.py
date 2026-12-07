@@ -12,6 +12,7 @@ renders/.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import queue
 import threading
@@ -89,6 +90,26 @@ def thumbnail_image(store: Store, renderer: rd.RenderService, pid: str, fresh: b
                     old.unlink(missing_ok=True)
         _thumb_index[(pid, key)] = out
     return out, diag
+
+
+def story_image(store: Store, renderer: rd.RenderService, pid: str) -> Path:
+    """The Instagram story picture (1080 x 1920 JPEG, social.story_html around the thumbnail): renders/story-<hash>.jpg,
+    keyed by the whole page (the thumbnail, the title, the series place, the question, the kit), rendered once
+    per change and older ones removed. A 404 StoreError when the video has no thumbnail or no YouTube title."""
+    thumb, _ = thumbnail_image(store, renderer, pid)
+    page = store.story_page(pid, thumb.read_bytes(), renderer.base_url)
+    folder = store.renders_dir(pid)
+    out = folder / f"story-{hashlib.sha256(page.encode('utf-8')).hexdigest()[:16]}.jpg"
+    with _thumb_lock:
+        if not out.exists():
+            img, _fit = renderer.call(renderer.story_image, page, timeout=120)
+            tmp = out.with_suffix(".part.jpg")
+            tmp.write_bytes(img)
+            os.replace(tmp, out)
+            for old in folder.glob("story-*.jpg"):
+                if old != out:
+                    old.unlink(missing_ok=True)
+    return out
 
 
 class VoiceJobs:

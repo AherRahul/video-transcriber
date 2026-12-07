@@ -542,7 +542,7 @@ export default function Editor({ projectId, health, onBack, onOpen }: Props) {
               count={bundle.scenes.length}
               onStep={stepScene}
               assets={assets}
-              transitions={health?.transitions ?? ["cut", "fade", "slide-up", "slide-left", "zoom", "wipe"]}
+              transitions={health?.transitions ?? ["cut", "fade", "slide-up", "slide-left", "zoom", "wipe", "push", "blur", "through", "brand"]}
               disabled={running}
               paper={bundle.theme === "paper"}
               onSaved={applyView}

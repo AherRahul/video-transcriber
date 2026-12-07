@@ -11,6 +11,14 @@
 // embedded images and frames. The SVG is marked data-kit="excalidraw" (the chart check skips it) and
 // data-kit-uncounted (its words are the user's own layout, not counted toward the words on screen).
 //
+// The kit's shape library is drawn the same way: <div class="x-draw" data-id="db" data-shape="relational-db"
+// data-label="Orders DB"></div> draws a ready-made shape from public Excalidraw libraries (shapes/shapes.json,
+// written by scripts/build-kit-shapes.mjs: databases, caches, load balancers, queues, C4 boxes, flowchart and
+// BPMN symbols, IT icons). data-label changes its label's words, data-texts="a|b|c" each of its words in the
+// order the library lists them (an empty slot hides that one), "\n" in either breaks the line; data-ink="#hex"
+// recolours its dark lines and words for a dark page. Without a width from the scene's CSS it takes a size that
+// keeps its label readable.
+//
 // fx.drawIn(el, at, opts) draws the elements in, in drawing order by default (opts.order "x" or "y"), arrows
 // after what they join and labels right after their box; fx.drawPart(el, key, at) draws one part on its own
 // cue (an element id, a group id, a frame, or the words it shows); fx.drawingPart(el, key) finds a part
@@ -60,6 +68,9 @@ type XEl = {
   originalText?: string;
   fontSize?: number;
   fontFamily?: number;
+  /** not in the file format: a library shape in the kit's look sets its words in the kit's own font and weight */
+  fontCss?: string;
+  fontWeight?: number;
   textAlign?: string;
   verticalAlign?: string;
   lineHeight?: number;
@@ -95,7 +106,8 @@ type Part = {
 
 type Plan = { kind: "in"; at: number; opts: DrawInOpts } | { kind: "part"; at: number; parts: Part[]; seconds?: number };
 type DrawInOpts = { order?: "z" | "x" | "y"; seconds?: number; each?: number; only?: string[]; except?: string[] };
-type Drawing = { name: string; el: HTMLElement; svg: SVGSVGElement; parts: Part[]; plans: Plan[] };
+/** shape: a library shape (one picture: drawn in quickly), not the user's own drawing (walked through part by part). */
+type Drawing = { name: string; el: HTMLElement; svg: SVGSVGElement; parts: Part[]; plans: Plan[]; shape?: boolean };
 
 const gen = rough.generator();
 
@@ -397,7 +409,8 @@ function drawElement(e: XEl, doc: XDoc, svg: SVGSVGElement, defs: SVGDefsElement
     part.mask = line;
     path.setAttribute("mask", `url(#${maskId})`);
   } else if (e.type === "text") {
-    const fam = FAMILIES[Number(e.fontFamily)] ?? FAMILIES[5];
+    // the kit's own font (a library shape in the kit's look) is placed with a plain sans's metrics
+    const fam = e.fontCss ? { css: e.fontCss, m: SANS_METRICS } : (FAMILIES[Number(e.fontFamily)] ?? FAMILIES[5]);
     const size = Number(e.fontSize) || 20;
     const lh = (Number(e.lineHeight) || fam.m.lh) * size;
     const em = size / fam.m.em;
@@ -408,6 +421,7 @@ function drawElement(e: XEl, doc: XDoc, svg: SVGSVGElement, defs: SVGDefsElement
     const lines = String(e.text ?? "").replace(/\r\n?/g, "\n").split("\n");
     lines.forEach((ln, i) => {
       const t = svgEl("text", { x, y: (i * lh + offset).toFixed(2), "font-family": fam.css, "font-size": String(size), fill: e.strokeColor || "#1e1e1e", "text-anchor": align, "dominant-baseline": "alphabetic", direction: "ltr" });
+      if (e.fontWeight) t.setAttribute("font-weight", String(e.fontWeight));
       t.style.whiteSpace = "pre";
       t.textContent = ln;
       words.appendChild(t);
@@ -464,10 +478,376 @@ function nameOf(src: string, assetBase: string): string {
 /** The .excalidraw files a scene's source asks for. */
 export const drawingRefs = (src: string) => [...new Set([...src.matchAll(/asset:\/\/([A-Za-z0-9._-]+\.excalidraw)/g)].map((m) => m[1]))];
 
+// ── the shape library ──
+
+/** One shape of the kit's library (shapes/shapes.json): its elements start at (0, 0) and fill w x h. */
+type LibShape = {
+  id: string;
+  name: string;
+  group: string;
+  w: number;
+  h: number;
+  /** the element id of its label (the words that name it), if it has words */
+  label: string | null;
+  /** [element id, words] for each of its words, in reading order (data-texts follows this order) */
+  texts: [string, string][];
+  elements: XEl[];
+};
+
+/** Does a scene's source draw a shape from the library? */
+const usesShapes = (src: string) => /\bdata-shape\s*=/.test(src);
+
+/** Loads the shape library once per player (its file is the kit's own, not the video's). */
+async function loadShapes(assets: KitCtx["assets"]): Promise<string[]> {
+  if (assets.store.has("shapes")) return [];
+  try {
+    const res = await fetch(assets.kitBase + "shapes/shapes.json");
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    const cat = (await res.json()) as { shapes?: LibShape[] };
+    assets.store.set("shapes", new Map((cat.shapes ?? []).map((s) => [s.id, s])));
+    return [];
+  } catch (err) {
+    return [`The shape library didn't load: ${err instanceof Error ? err.message : String(err)}`];
+  }
+}
+
+/** How light a #hex colour is, 0 (black) to 1 (white); null for anything else (transparent, a name). */
+function lightness(c: string | undefined): number | null {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec((c ?? "").trim());
+  if (!m) return null;
+  const hex = m[1].length === 3 ? m[1].replace(/./g, (x) => x + x) : m[1];
+  const n = parseInt(hex, 16);
+  return (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
+}
+
+/** A colour dark enough to vanish on a dark page (black, Excalidraw's ink, its dark greys). */
+const isDark = (c: string | undefined) => (lightness(c) ?? 1) < 0.35;
+
+/**
+ * data-ink: the dark lines and words that sit on the page itself, redrawn in the ink. One inside a solid light fill
+ * (the words in a white box, the lines on a grey cylinder) is on paper, where black still reads, so it keeps its
+ * colour; so does a solid light shape's own outline (a light card with a dark edge reads on a dark page).
+ */
+function applyInk(els: XEl[], ink: string) {
+  const paper = (e: XEl) => e.type !== "text" && e.fillStyle === "solid" && (lightness(e.backgroundColor) ?? 0) > 0.5;
+  const papers = els.filter(paper).map(boxOf);
+  for (const e of els) {
+    if (paper(e) || !isDark(e.strokeColor)) continue;
+    const [x, y, w, h] = boxOf(e);
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    if (papers.some(([px, py, pw, ph]) => cx > px && cx < px + pw && cy > py && cy < py + ph)) continue;
+    e.strokeColor = ink;
+  }
+}
+
+/** Greedy word wrap at `max` characters (a word longer than that keeps a line of its own). */
+function wrap(line: string, max: number): string[] {
+  const out: string[] = [];
+  let cur = "";
+  for (const word of line.split(/\s+/).filter(Boolean)) {
+    if (!cur) cur = word;
+    else if (cur.length + 1 + word.length <= max) cur += " " + word;
+    else {
+      out.push(cur);
+      cur = word;
+    }
+  }
+  out.push(cur);
+  return out;
+}
+
+/** Excalidraw's BOUND_TEXT_PADDING: a bound label keeps this far from its box's sides. */
+const BOUND_PAD = 5;
+
+/**
+ * New words for a text element of a library shape. Each line wraps to the room it has: its box's inside when it
+ * is a box's label (as Excalidraw wraps a bound label), else the wider of its own width and the room the shape
+ * gives it, so a longer label never runs past the shape. Its box is then resized so its alignment holds: a box's
+ * label sits in its box as Excalidraw places one, centred words stay centred, words in the middle stay there.
+ * Widths are estimated from the old words' width per character (the same face and size).
+ */
+function setWords(e: XEl, raw: string, shapeW: number, byId: Map<string, XEl>) {
+  const longest = (s: string) => Math.max(1, ...s.split("\n").map((l) => l.length));
+  const size = Number(e.fontSize) || 20;
+  const lh = (Number(e.lineHeight) || 1.25) * size;
+  const w0 = Math.abs(e.width || 0);
+  const h0 = Math.abs(e.height || 0);
+  const cw = Math.max(size * 0.3, w0 / longest(String(e.text ?? "")));
+  const box = e.containerId ? byId.get(e.containerId) : undefined;
+  // words drawn on a filled box without being bound to it (a C4 box's description): the box they sit in
+  const ox = e.x + w0 / 2;
+  const oy = e.y + h0 / 2;
+  const card = box
+    ? undefined
+    : [...byId.values()].find((q) => q.type === "rectangle" && rgbOf(q.backgroundColor) && ox > q.x && ox < q.x + q.width && oy > q.y && oy < q.y + q.height);
+  let room: number;
+  if (box) {
+    // an ellipse's or a diamond's inside is narrower than its box
+    const inner = box.type === "ellipse" ? 0.707 : box.type === "diamond" ? 0.5 : 1;
+    room = Math.abs(box.width) * inner - BOUND_PAD * 2;
+  } else if (card) {
+    // inside the card, with a margin of 8 percent of its width each side
+    room = Math.abs(card.width) * 0.84;
+  } else {
+    const at = e.textAlign === "center" ? e.x + w0 / 2 : e.textAlign === "right" ? e.x + w0 : e.x;
+    const side = e.textAlign === "center" ? 2 * Math.min(at, shapeW - at) : e.textAlign === "right" ? at : shapeW - at;
+    room = Math.max(w0, side);
+  }
+  const lines = raw
+    .replace(/\\n/g, "\n")
+    .split("\n")
+    .flatMap((line) => wrap(line.trim(), Math.max(1, Math.floor(room / cw))));
+  const text = lines.join("\n");
+  const w = Math.max(size * 0.6, longest(text) * cw);
+  const h = lines.length * lh;
+  if (box) {
+    e.x = e.textAlign === "center" ? box.x + (box.width - w) / 2 : e.textAlign === "right" ? box.x + box.width - BOUND_PAD - w : box.x + BOUND_PAD;
+    e.y = e.verticalAlign === "top" ? box.y + BOUND_PAD : e.verticalAlign === "bottom" ? box.y + box.height - BOUND_PAD - h : box.y + (box.height - h) / 2;
+  } else {
+    if (e.textAlign === "center") e.x += (w0 - w) / 2;
+    else if (e.textAlign === "right") e.x += w0 - w;
+    if (e.verticalAlign === "middle") e.y += (h0 - h) / 2;
+    // words on a filled box that now run past its bottom move up to stay inside it, but only into free space:
+    // never over the parts drawn above them in the box (a cache's rows)
+    if (card && e.y + h > card.y + card.height - BOUND_PAD * 2) {
+      let free = card.y + BOUND_PAD;
+      for (const q of byId.values()) {
+        if (q === e || q === card) continue;
+        const [qx, qy, qw, qh] = boxOf(q);
+        const across = qx < e.x + w && qx + qw > e.x;
+        if (across && qy >= card.y && qy + qh <= e.y + 1) free = Math.max(free, qy + qh + 2);
+      }
+      e.y = Math.min(e.y, Math.max(free, card.y + card.height - BOUND_PAD * 2 - h));
+    }
+  }
+  e.width = w;
+  e.height = h;
+  e.text = text;
+  e.originalText = text;
+}
+
+// ── the kit's look: a library shape redrawn in the video's brand kit instead of Excalidraw's hand ──
+//
+// The libraries draw in Excalidraw's own style: wobbly double strokes, hachure fills, the Virgil handwriting and
+// whatever colours each author picked (pink flowcharts, red layers, purple hexagons). On a plain kit the shape is
+// redrawn in the kit: clean single strokes, flat fills, rounded boxes, the kit's headline font, and every colour
+// mapped by its ROLE onto the kit's tokens, read from the page (applyBrand puts them on :root), so the navy kit
+// gets the same shape in its own colours:
+//   dark lines           the kit's line colour (its ink with a little accent: navy on the light kit)
+//   coloured lines       the accent
+//   light lines          white (the details drawn on a dark fill)
+//   white fills          the surface (the cards' white)
+//   light and hatched    the tint (the kit's pale accent: a hatched fill reads light, so it stays light)
+//   mid greys            a mid tint of the accent (the small boxes inside a cache)
+//   saturated fills      the accent (a C4 box, a database stack), with white words on it
+// Words take the kit's ink or white, whichever reads better on what is behind them.
+
+type Rgb = [number, number, number];
+
+/** A #hex colour's channels (3 or 6 digits), or null for anything else (transparent, a name, a hex with alpha). */
+function rgbOf(c: string | undefined | null): Rgb | null {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec((c ?? "").trim());
+  if (!m) return null;
+  const hex = m[1].length === 3 ? m[1].replace(/./g, (x) => x + x) : m[1];
+  const n = parseInt(hex, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+const hexOf = (c: Rgb) => "#" + c.map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, "0")).join("");
+/** `a` moved `t` of the way to `b`. */
+const mixRgb = (a: Rgb, b: Rgb, t: number): Rgb => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+/** WCAG relative luminance, and the contrast ratio of two colours. */
+function luminance([r, g, b]: Rgb): number {
+  const lin = (v: number) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+const contrast = (a: Rgb, b: Rgb) => {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+};
+/** HSL lightness and saturation, 0 to 1. */
+function hsl([r, g, b]: Rgb): { l: number; s: number } {
+  const max = Math.max(r, g, b) / 255;
+  const min = Math.min(r, g, b) / 255;
+  const l = (max + min) / 2;
+  return { l, s: max === min ? 0 : (max - min) / (1 - Math.abs(2 * l - 1)) };
+}
+
+/** The metrics the kit's own font is placed with (a plain sans's). */
+const SANS_METRICS = { em: 1000, asc: 920, desc: -250, lh: 1.25 };
+
+/** The kit's colours by role and its fonts, read from the page. Null when the page has no kit tokens. */
+type BrandInks = { ink: Rgb; line: Rgb; accent: Rgb; onAccent: Rgb; surface: Rgb; tint: Rgb; mid: Rgb; bg: Rgb; font: string; mono: string };
+
+function brandInks(): BrandInks | null {
+  const cs = getComputedStyle(document.documentElement);
+  const get = (name: string) => rgbOf(cs.getPropertyValue(name));
+  const ink = get("--ink");
+  const accent = get("--accent");
+  const surface = get("--surface");
+  const bg = get("--bg");
+  if (!ink || !accent || !surface || !bg) return null;
+  return {
+    ink,
+    accent,
+    surface,
+    bg,
+    line: mixRgb(ink, accent, 0.35),
+    onAccent: get("--c-on-accent") ?? [255, 255, 255],
+    tint: get("--c-tint") ?? mixRgb(surface, accent, 0.1),
+    mid: mixRgb(surface, accent, 0.3),
+    font: cs.getPropertyValue("--font-display").trim() || "sans-serif",
+    mono: cs.getPropertyValue("--font-mono").trim() || "monospace",
+  };
+}
+
+/** Redraws a library shape's elements in the kit (see above). `label` is the id of its label: the one bold line. */
+function brandLook(els: XEl[], b: BrandInks, label: string | null) {
+  const stroke = (c: string | undefined): string | undefined => {
+    const rgb = rgbOf(c);
+    if (!rgb) return c;
+    const { l, s } = hsl(rgb);
+    if (l < 0.3) return hexOf(b.line);
+    if (l > 0.9) return hexOf(b.onAccent);
+    if (s >= 0.2) return hexOf(b.accent);
+    // a grey line stays as light as it was against the dark ones (a cloud's inner bubbles stay faint)
+    return hexOf(mixRgb(b.line, b.surface, 0.25 + 0.55 * Math.min(1, (l - 0.3) / 0.6)));
+  };
+  const fill = (c: string | undefined, hatched: boolean): string | undefined => {
+    const rgb = rgbOf(c);
+    if (!rgb) return c;
+    const { l, s } = hsl(rgb);
+    if (s < 0.2) return hexOf(l > 0.93 ? b.surface : hatched || l > 0.72 ? b.tint : l > 0.4 ? b.mid : b.line);
+    return hexOf(hatched || l > 0.72 ? b.tint : l > 0.3 ? b.accent : b.line);
+  };
+  for (const e of els) {
+    if (e.type === "text") continue;
+    const sw = Number(e.strokeWidth) || 1;
+    e.roughness = 0;
+    e.strokeWidth = sw <= 1 ? 1.5 : sw >= 4 ? 3 : 2;
+    if (e.type === "rectangle") e.roundness = { type: 3, value: 12 };
+    e.strokeColor = stroke(e.strokeColor);
+    if (rgbOf(e.backgroundColor)) {
+      e.backgroundColor = fill(e.backgroundColor, (e.fillStyle ?? "hachure") !== "solid");
+      e.fillStyle = "solid";
+    }
+  }
+  // words: the kit's font, in its ink or white, whichever reads better on the fill behind them (the topmost
+  // filled shape under their middle, else the page)
+  els.forEach((e, i) => {
+    if (e.type !== "text") return;
+    const [x, y, w, h] = boxOf(e);
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    let under: Rgb = b.bg;
+    for (let k = i - 1; k >= 0; k--) {
+      const q = els[k];
+      const qf = rgbOf(q.backgroundColor);
+      if (q.type === "text" || !qf) continue;
+      const [qx, qy, qw, qh] = boxOf(q);
+      if (cx > qx && cx < qx + qw && cy > qy && cy < qy + qh) {
+        under = qf;
+        break;
+      }
+    }
+    e.strokeColor = hexOf(contrast(b.ink, under) >= contrast(b.onAccent, under) ? b.ink : b.onAccent);
+    // one hierarchy: the label bold, every other line (a C4 box's type and description, a caption) regular; words
+    // are never see-through (a library author's 50 to 90 percent words read grey and faded next to the kit's)
+    e.opacity = 100;
+    e.fontCss = Number(e.fontFamily) === 3 ? b.mono : b.font;
+    e.fontWeight = e.id === label ? 700 : 500;
+  });
+}
+
+/**
+ * A library shape as a drawing, with the scene's own words (data-label, data-texts), in the kit's look when it is
+ * given one, and with its ink (data-ink) last.
+ */
+function shapeDoc(s: LibShape, host: HTMLElement, brand: BrandInks | null): XDoc {
+  const els = s.elements.map((e) => ({ ...e, points: e.points?.map((p) => [p[0], p[1]] as Pt) }));
+  const byId = new Map(els.map((e) => [e.id, e]));
+  const slots = host.getAttribute("data-texts");
+  if (slots !== null) {
+    slots.split("|").forEach((t, i) => {
+      const e = byId.get(s.texts[i]?.[0] ?? "");
+      if (e) setWords(e, t.trim(), s.w, byId);
+    });
+  }
+  const label = host.getAttribute("data-label");
+  const own = s.label ? byId.get(s.label) : undefined;
+  if (label !== null && own) setWords(own, label.trim(), s.w, byId);
+  if (brand) brandLook(els, brand, s.label);
+  const ink = (host.getAttribute("data-ink") || "").trim();
+  if (/^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i.test(ink)) applyInk(els, ink);
+  // an emptied slot hides its words
+  return { elements: els.filter((e) => e.type !== "text" || String(e.text ?? "").trim()) };
+}
+
 type HostEl = HTMLElement & { __drawing?: Drawing };
 
-/** Draws a drawing into its x-draw element. */
-function render(host: HTMLElement, name: string, doc: XDoc, ctx: KitCtx): Drawing {
+// ── a library shape's size on the page ──
+
+/** The air round a library shape's drawing, in its own units: its box hugs the drawing, so an arrow meets its edge. */
+const SHAPE_PAD = 4;
+/** Without a size from the scene, every shape's label is drawn this big (px), so the shapes of one diagram match. */
+const SHAPE_LABEL_PX = 32;
+/** ...no taller than this (a load balancer's tall rack would tower over its row) and none bigger on its longer
+ *  side than this when it has no words. */
+const SHAPE_MAX_H = 300;
+const SHAPE_PLAIN = 220;
+
+type BuiltShape = { doc: XDoc; w: number; h: number; labelSize: number };
+type ShapeHost = HTMLElement & { __shape?: BuiltShape | null; __shapeSized?: boolean };
+
+/** The shape an x-draw host draws, built once (its words, look and ink applied), with its size in its own units. */
+function builtShape(host: HTMLElement, ctx: KitCtx): BuiltShape | null {
+  const h = host as ShapeHost;
+  if (h.__shape !== undefined) return h.__shape;
+  const lib = ctx.assets.store.get("shapes") as Map<string, LibShape> | undefined;
+  const shape = lib?.get((host.getAttribute("data-shape") || "").trim());
+  if (!shape) return (h.__shape = null);
+  // the kit's look on a plain kit, Excalidraw's hand on the paper look; data-look="brand" or "sketch" picks
+  const look = (host.getAttribute("data-look") || "").trim() || (ctx.paper ? "sketch" : "brand");
+  const doc = shapeDoc(shape, host, look === "brand" ? brandInks() : null);
+  const boxes = doc.elements.map(boxOf);
+  const x0 = Math.min(...boxes.map((b) => b[0]));
+  const y0 = Math.min(...boxes.map((b) => b[1]));
+  const w = Math.max(...boxes.map((b) => b[0] + b[2])) - x0 + SHAPE_PAD * 2;
+  const hh = Math.max(...boxes.map((b) => b[1] + b[3])) - y0 + SHAPE_PAD * 2;
+  const label = doc.elements.find((e) => e.id === shape.label);
+  return (h.__shape = { doc, w, h: hh, labelSize: Number(label?.fontSize) || 0 });
+}
+
+/**
+ * Gives a library shape its size on the page, before anything measures it (a d-grid lays its cells out first).
+ * With a width from the scene's CSS the height follows the shape; without one, its label is drawn SHAPE_LABEL_PX
+ * big (so every shape in a diagram has words of one size), within SHAPE_MAX_H and the content box. True when
+ * the host is a library shape, sized or not (an unknown shape is reported when it is drawn).
+ */
+export function sizeShapeHost(host: HTMLElement, ctx: KitCtx): boolean {
+  if (!host.matches(".x-draw[data-shape]")) return false;
+  const h = host as ShapeHost;
+  const s = builtShape(host, ctx);
+  if (!s || h.__shapeSized) return true;
+  h.__shapeSized = true;
+  const room = ctx.content[2] - ctx.content[0];
+  let k: number;
+  if (host.clientWidth < 4) {
+    k = Math.min(s.labelSize ? SHAPE_LABEL_PX / s.labelSize : SHAPE_PLAIN / Math.max(s.w, s.h), SHAPE_MAX_H / s.h, room / s.w);
+  } else {
+    // a width from the scene is the most it takes: one width class on every shape of a diagram must not turn a
+    // tall shape (a load balancer's rack) into a tower, so the height is capped too and the box hugs the drawing
+    const maxW = host.clientWidth;
+    const maxH = host.clientHeight >= 4 ? host.clientHeight : Math.max(SHAPE_MAX_H, maxW * 0.9);
+    k = Math.min(maxW / s.w, maxH / s.h);
+  }
+  host.style.width = `${Math.round(s.w * k)}px`;
+  host.style.height = `${Math.round(s.h * k)}px`;
+  return true;
+}
+
+/** Draws a drawing into its x-draw element. `tight`: a library shape, whose box hugs its drawing. */
+function render(host: HTMLElement, name: string, doc: XDoc, ctx: KitCtx, tight = false): Drawing {
   (host as HostEl).__drawing?.svg.remove();
   const live = (doc.elements ?? []).filter((e) => e && !e.isDeleted && typeof e.id === "string");
   const uid = `x${(ctx.seed(`drawing:${host.getAttribute("data-id") || name}`) >>> 0).toString(36)}`;
@@ -491,7 +871,7 @@ function render(host: HTMLElement, name: string, doc: XDoc, ctx: KitCtx): Drawin
   // the view: every element's box with some air, scaled to fit the element (keeping the drawing's proportions)
   const boxes = parts.map((p) => p.box);
   const stroke = Math.max(2, ...live.map((e) => Number(e.strokeWidth) || 1));
-  const pad = 10 + stroke * 2;
+  const pad = tight ? SHAPE_PAD : 10 + stroke * 2;
   const x0 = Math.min(...boxes.map((b) => b[0]), 0) - pad;
   const y0 = Math.min(...boxes.map((b) => b[1]), 0) - pad;
   const x1 = Math.max(...boxes.map((b) => b[0] + b[2]), 1) + pad;
@@ -584,12 +964,15 @@ export const excalidraw: KitModule = {
   name: "excalidraw",
   css: `
 .x-draw { position: relative; display: block; }
+.x-draw[data-shape] { display: inline-block; vertical-align: top; }
 .x-draw > .x-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 `,
   async load(bundle, assets) {
     const names = [...new Set(bundle.scenes.flatMap((s) => drawingRefs(s.source || "")))];
-    if (!names.length) return [];
+    const shapes = bundle.scenes.some((s) => usesShapes(s.source || ""));
+    if (!names.length && !shapes) return [];
     const errors: string[] = [...(await loadSketchFonts(assets))];
+    if (shapes) errors.push(...(await loadShapes(assets)));
     await Promise.all(
       names.map(async (name) => {
         if (assets.store.has(`doc:${name}`)) return;
@@ -608,9 +991,20 @@ export const excalidraw: KitModule = {
   },
   prepare(ctx) {
     for (const host of Array.from(ctx.cam.querySelectorAll<HTMLElement>(".x-draw"))) {
+      const shapeId = (host.getAttribute("data-shape") || "").trim();
+      if (shapeId) {
+        const built = builtShape(host, ctx);
+        if (!built) {
+          ctx.errors.push(`Scene ${ctx.sceneId}: no shape "${shapeId}" in the shape library (find_icons lists them)`);
+          continue;
+        }
+        sizeShapeHost(host, ctx); // already done when a d-grid placed it
+        render(host, `shape ${shapeId}`, built.doc, ctx, true).shape = true;
+        continue;
+      }
       const src = host.getAttribute("data-src") || "";
       if (!src) {
-        ctx.errors.push(`Scene ${ctx.sceneId}: an x-draw element needs data-src="asset://name.excalidraw"`);
+        ctx.errors.push(`Scene ${ctx.sceneId}: an x-draw element needs data-src="asset://name.excalidraw" or data-shape="a library shape"`);
         continue;
       }
       const name = nameOf(src, ctx.assets.assetBase);
@@ -669,7 +1063,14 @@ export const excalidraw: KitModule = {
           const todo = d.parts.filter((p) => !claimed.has(p) && !except.has(p) && (!only || only.has(p)));
           const groups = orderOf(todo, d.parts, o.order ?? "z");
           if (!groups.length) continue;
-          const total = Number(o.seconds) > 0 ? Number(o.seconds) : Math.min(8, Math.max(1.2, 0.4 * groups.length));
+          // a library shape is one picture of many small strokes: about 1 to 2.4 s whatever its parts; the
+          // user's own drawing is walked through at about 0.4 s an element
+          const total =
+            Number(o.seconds) > 0
+              ? Number(o.seconds)
+              : d.shape
+                ? Math.min(2.4, Math.max(0.9, 0.6 + 0.12 * groups.length))
+                : Math.min(8, Math.max(1.2, 0.4 * groups.length));
           const each = Number(o.each) > 0 ? Number(o.each) : Math.min(0.8, Math.max(0.25, (total / groups.length) * 2));
           const step = groups.length > 1 ? Math.max(0, total - each) / (groups.length - 1) : 0;
           groups.forEach((g, k) => {

@@ -78,8 +78,14 @@ class StoreTests(unittest.TestCase):
         for kit_id in ("zema-global", "zema-global-navy"):
             kit = self.store.get_kit(kit_id)
             self.assertTrue(kit["builtin"])
-            self.assertEqual(kit["fonts"]["display"], "Inter")
+            # Zema's headlines are Lota Grotesque (paid, not on Google): Plus Jakarta Sans is the free match
+            self.assertEqual(kit["fonts"]["display"], "Plus Jakarta Sans")
+            self.assertEqual(kit["fonts"]["body"], "Inter")
             self.assertEqual(kit["motion"], "smooth")  # the walkthrough film's quiet motion, no bounce
+            # the logo card and web address at the top, at the paper look's size, and a border round the page
+            self.assertEqual(kit["frame"], {"position": "top", "size": "large", "border": True})
+            self.assertEqual(self.store.normalize_kit(kit)["frame"], kit["frame"])
+            self.assertLessEqual(len(kit["style"]), 2000)  # the page saves at most 2,000 characters of notes
             self.assertTrue(kit["background"].startswith("radial-gradient(circle"))  # its faint dot grid
             self.assertEqual(kit["fonts"]["mono"], "JetBrains Mono")
             self.assertIn("ui-card", kit["style"])
@@ -90,26 +96,67 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(self.store.normalize_kit(kit)["palette"], kit["palette"])
             self.assertEqual(self.store.normalize_kit(kit)["extras"], kit["extras"])
         zema = self.store.get_kit("zema-global")
-        self.assertEqual(zema["palette"]["accent"], "#1e3fd2")  # the film's cobalt
-        self.assertEqual(zema["palette"]["accent2"], "#f59e0b")  # its amber highlight
-        self.assertEqual(zema["palette"]["bg"], "#eef0f6")
+        self.assertEqual(zema["palette"]["accent"], "#003edd")  # Zema's cobalt (zema.global)
+        # the highlight scenes use for icons and borders reads on white (the film's amber, deepened); Zema's mint
+        # is the highlighter fill, with navy text on it
+        self.assertEqual(zema["palette"]["accent2"], "#d97706")
+        self.assertEqual(zema["extras"]["marker"], "#84ffc4")
+        self.assertEqual(self.store.get_kit("zema-global-navy")["palette"]["accent2"], "#84ffc4")
+        self.assertEqual(zema["palette"]["bg"], "#f3f6fb")
+        self.assertEqual(zema["extras"]["lead"], "#003edd")  # leader lines in cobalt: mint is too pale on white
+        self.assertEqual(self.store.get_kit("zema-global-navy")["extras"]["lead"], "#84ffc4")
+
+    def test_kit_frame_is_checked_and_reaches_the_player(self):
+        # a kit saved before the setting existed, or with nonsense in it, gets the old look: bottom, small, no border
+        self.assertEqual(self.store.normalize_kit({"name": "Old"})["frame"], {"position": "bottom", "size": "compact", "border": False})
+        bad = self.store.normalize_kit({"name": "Bad", "frame": {"position": "left", "size": "huge", "border": 1}})
+        self.assertEqual(bad["frame"], {"position": "bottom", "size": "compact", "border": True})
+        # a change to one field keeps the others from the kit it edits
+        base = self.store.get_kit("zema-global")
+        self.assertEqual(self.store.normalize_kit({"frame": {"border": False}}, base)["frame"], {"position": "top", "size": "large", "border": False})
+        # the bundle carries it to the player; a kit without one sends the default
+        self.store.update_project(self.pid, {"brandKitId": "zema-global"})
+        self.assertEqual(self.store.bundle(self.pid)["brand"]["frame"], {"position": "top", "size": "large", "border": True})
+        self.store.update_project(self.pid, {"brandKitId": "algoinsight"})
+        self.assertEqual(self.store.bundle(self.pid)["brand"]["frame"], {"position": "bottom", "size": "compact", "border": False})
+
+    def test_frame_note_tells_claude_where_the_large_frame_is(self):
+        pid = self.store.create_project("Walkthrough", "16:9", "zema-global")["id"]
+        state = self.store.state_summary(pid)
+        self.assertIn("the logo top-left and the web address algoinsight.io top-right as large cards", state)
+        self.assertIn("a border round the page", state)
+        old = self.store.create_project("Old look", "16:9", "algoinsight")["id"]
+        self.assertIn("as small pills in the bottom margin", self.store.state_summary(old))
+
+    def test_editing_transitions_are_accepted(self):
+        p, _ = self.store.write_storyboard(self.pid, [
+            {"id": "a", "name": "One", "duration": 3, "transition": "fade"},
+            {"id": "b", "name": "Two", "duration": 3, "transition": "push"},
+            {"id": "c", "name": "Three", "duration": 3, "transition": "blur"},
+            {"id": "d", "name": "Four", "duration": 3, "transition": "through"},
+            {"id": "e", "name": "Five", "duration": 3, "transition": "brand"},
+        ])
+        self.assertEqual([s["transition"] for s in p["scenes"]], ["fade", "push", "blur", "through", "brand"])
 
     def test_untouched_seed_kits_follow_a_new_seed_and_edited_ones_keep_their_changes(self):
         root = self.store.root
         for kit_id in ("zema-global", "zema-global-navy"):
             f = root / "brand-kits" / kit_id / "kit.json"
             kit = json.loads(f.read_text(encoding="utf-8"))
-            kit.update(seedVersion=3, palette={**kit["palette"], "accent": "#003edd"}, style="old notes")
+            kit.update(seedVersion=3, palette={**kit["palette"], "accent": "#123456"}, style="old notes")
+            kit.pop("frame", None)  # kits from before the frame setting have none
             if kit_id == "zema-global-navy":
                 kit["updatedAt"] = "2026-12-01T00:00:00Z"  # the user edited this one
             f.write_text(json.dumps(kit), encoding="utf-8")
         Store(root)
-        self.assertEqual(self.store.get_kit("zema-global")["palette"]["accent"], "#1e3fd2")
+        self.assertEqual(self.store.get_kit("zema-global")["palette"]["accent"], "#003edd")
         self.assertIn("ui-card", self.store.get_kit("zema-global")["style"])
         self.assertEqual(self.store.get_kit("zema-global")["seedVersion"], store_mod.SEED_VERSION)
         self.assertIsNotNone(self.store.kit_logo_path("zema-global"))
-        self.assertEqual(self.store.get_kit("zema-global-navy")["palette"]["accent"], "#003edd")
+        self.assertEqual(self.store.get_kit("zema-global-navy")["palette"]["accent"], "#123456")
         self.assertEqual(self.store.get_kit("zema-global-navy")["style"], "old notes")
+        # an edited kit keeps its changes but gains the fields it lacks: the frame comes from the seed
+        self.assertEqual(self.store.get_kit("zema-global-navy")["frame"], {"position": "top", "size": "large", "border": True})
 
     def test_new_builtin_kits_reach_an_existing_install_once(self):
         root = self.store.root
@@ -648,6 +695,192 @@ class PublishingTests(unittest.TestCase):
         })
         self.assertEqual(warnings, [])
 
+    def test_youtube_descriptions_carry_the_series_lines(self):
+        store = new_store()
+        pl = store.create_collection("youtube", "System Design Interview")
+        a = store.create_project("lesson1 - How to Approach", "16:9", collection={"id": pl["id"]})
+        b = store.create_project("Design a Rate Limiter", "16:9", collection={"id": pl["id"]})
+        c = store.create_project("Design TinyUrl", "16:9", collection={"id": pl["id"]})
+        store.write_details(a["id"], youtube={"title": "How to approach a system design interview, step by step"})
+        store.update_project(a["id"], {"status": {"uploadUrl": "https://youtu.be/abc123"}})
+        store.write_details(b["id"], youtube={
+            "title": "Rate limiter system design: the full interview answer",
+            "description": "Rate limiter system design, answered.\n\nIn this video:\n- Limits\n\n{chapters}\n\nPrevious: Connecting to the internet\nNext episode: Something else\n\nSources: https://example.org",
+        })
+        desc = store.details_view(b["id"])["youtubeDescription"]
+        self.assertIn("This is episode 2 of System Design Interview.", desc)
+        # the episode before, by the title it went up with and its link
+        self.assertIn("Previous episode: How to approach a system design interview, step by step\nhttps://youtu.be/abc123", desc)
+        self.assertIn("Next episode: Design TinyUrl", desc)  # no YouTube title or link yet: the video's own name
+        # Claude's own lines about the episodes either side give way to the app's
+        self.assertNotIn("Connecting to the internet", desc)
+        self.assertNotIn("Something else", desc)
+        self.assertLess(desc.index("This is episode 2"), desc.index("Sources:"))  # where {chapters} was
+        self.assertIn("This is episode 2 of System Design Interview.", store.details_markdown(b["id"]))
+        # the latest episode asks viewers to subscribe for the next
+        store.write_details(c["id"], youtube={"description": "TinyURL, step by step."})
+        self.assertIn("Subscribe so you don't miss the next episode.", store.details_view(c["id"])["youtubeDescription"])
+        # a video in no playlist has no series lines
+        solo = store.create_project("Solo", "16:9")
+        store.write_details(solo["id"], youtube={"description": "Just this one."})
+        self.assertNotIn("This is episode", store.details_view(solo["id"])["youtubeDescription"])
+
+    def test_a_playlist_episode_is_offered_the_series_thumbnail(self):
+        from motion.prompts import SYSTEM_PROMPT, TOOL_LABELS, TOOLS
+
+        store = new_store()
+        pl = store.create_collection("youtube", "System Design Interview")
+        a = store.create_project("Design a Rate Limiter", "16:9", collection={"id": pl["id"]})
+        b = store.create_project("Design TinyUrl", "16:9", collection={"id": pl["id"]})
+        self.assertIsNone(store.series_thumbnail(b["id"]))
+        self.assertNotIn("series thumbnail:", store.state_summary(b["id"]))
+        src = (
+            '<div class="series" data-id="series" data-badge><span data-id="sn">{{series}}</span><span data-id="ep">{{ep}}</span></div>'
+            '<div class="t" data-id="t">{{topic}}</div><div class="chip" data-id="chip">{{chip}}</div>'
+            '<div class="board" data-id="board" data-diagram><div data-id="c1">API servers</div><div data-id="c2">Rate limiter</div><div data-id="c3">Redis cache</div></div>'
+            '<div class="brand" data-id="brand" data-badge><span data-id="wm">{{brand.wordmark}}</span></div>'
+        )
+        props = {"series": "System Design Interview", "ep": "EP 1", "topic": "Rate Limiter", "chip": "429"}
+        _, warnings = store.write_thumbnail(a["id"], src, props)
+        self.assertFalse(any("words on the thumbnail" in w for w in warnings), warnings)  # band, logo and diagram count apart
+        _, warnings = store.write_thumbnail(a["id"], src, {**props, "chip": "too many requests from one client"})
+        self.assertTrue(any("1 to 7 very large words" in w for w in warnings), warnings)
+        # the next episode is pointed at the series' design, and gets its file to copy
+        self.assertIn('series thumbnail: episode 1 "Design a Rate Limiter"', store.state_summary(b["id"]))
+        got = store.series_thumbnail(b["id"])
+        self.assertEqual((got["episode"], got["html"], got["props"]["chip"]), (1, src, "too many requests from one client"))
+        # a thumbnail with no diagram keeps the 1 to 4 words
+        _, warnings = store.write_thumbnail(b["id"], '<div data-id="w">{{w}}</div>', {"w": "five words on this one"})
+        self.assertTrue(any("1 to 4 very large words" in w for w in warnings), warnings)
+        self.assertIn("read_series_thumbnail", {t["name"] for t in TOOLS})
+        self.assertIn("read_series_thumbnail", TOOL_LABELS)
+        self.assertIn("call read_series_thumbnail and copy it exactly", SYSTEM_PROMPT)
+        self.assertIn("Never write the series lines yourself", SYSTEM_PROMPT)
+
+    def test_blog_post_is_linked_from_the_description_and_exported_for_the_website(self):
+        from motion import publishing as pb
+        from motion.prompts import SYSTEM_PROMPT, TOOL_LABELS, TOOLS
+
+        store = new_store()
+        pl = store.create_collection("youtube", "System Design Interview")
+        a = store.create_project("Design a Rate Limiter", "16:9", collection={"id": pl["id"]})
+        b = store.create_project("Design TinyUrl", "16:9", collection={"id": pl["id"]})
+        store.write_details(b["id"], youtube={
+            "title": "URL shortener system design: design TinyURL step by step",
+            "primaryKeyword": "url shortener system design",
+            "description": "URL shortener system design, step by step.\n\nWe design TinyURL.\n\nIn this video:\n- Short codes\n- Redirects\n\nYour turn: hash or key generator? Tell me in the comments.\n\n{chapters}\n\nPractise more on AlgoInsight: https://algoinsight.io",
+            "hashtags": ["#SystemDesign", "#TinyURL", "#SystemDesignInterview"],
+        })
+        # no blog post yet: the website's address only, at the end, before the hashtags (Claude's own line gives way)
+        desc = store.details_view(b["id"])["youtubeDescription"]
+        self.assertNotIn("Read the full write-up", desc)
+        self.assertNotIn("Practise more on AlgoInsight", desc)
+        site = "https://algoinsight.io/?utm_source=youtube&utm_medium=video&utm_campaign=design-tinyurl"
+        self.assertIn(f"Practise system design, DSA and AI mock interviews on AlgoInsight: {site}\n\n#SystemDesign", desc)
+        # the blog post: its link under the first paragraph, marked with its slug
+        body = "URL shortener system design starts with questions.\n\n## Requirements\n\nShort.\n\n## Key takeaways\n\n- One"
+        _, warnings = store.write_blog(b["id"], {"title": "URL Shortener System Design: Design TinyURL Step by Step", "markdown": "# A title Claude added\n\n" + body, "category": "system design"})
+        blog = store.get_project(b["id"])["details"]["blog"]
+        self.assertEqual(blog["slug"], "url-shortener-system-design-design-tinyurl-step-by-step")  # from the title when none is given
+        self.assertEqual(blog["category"], "System Design")
+        self.assertFalse(blog["markdown"].startswith("#"))  # the title is the page's only H1
+        for w in ("the article has", "add ## Frequently asked questions", "give a metaTitle", "links to the website's own pages", "metaDescription is 0 characters"):
+            self.assertTrue(any(w in x for x in warnings), (w, warnings))
+        store.write_blog(b["id"], {"slug": "url-shortener-system-design", "metaTitle": "URL Shortener System Design \u2014 TinyURL"})
+        view = store.details_view(b["id"])
+        writeup = "https://algoinsight.io/articles/url-shortener-system-design?utm_source=youtube&utm_medium=video&utm_campaign=url-shortener-system-design"
+        self.assertIn(f"URL shortener system design, step by step.\n\nRead the full write-up: {writeup}\n\nWe design TinyURL.", view["youtubeDescription"])
+        self.assertEqual(view["blogUrl"], "https://algoinsight.io/articles/url-shortener-system-design")
+        self.assertIn("blog post: written", store.state_summary(b["id"]))
+        # the file the website imports: front matter, H1, the article, the series links to the other episode's post
+        store.write_blog(a["id"], {"title": "Rate Limiter System Design: The Complete Interview Answer", "slug": "rate-limiter-system-design", "markdown": "The rate limiter."})
+        name, text = store.blog_file(b["id"])
+        self.assertEqual(name, "blog-url-shortener-system-design.md")
+        self.assertTrue(text.startswith('---\ntitle: "URL Shortener System Design: Design TinyURL Step by Step"\nslug: "url-shortener-system-design"\n'))
+        self.assertIn("published: false\n---\n# URL Shortener System Design: Design TinyURL Step by Step\n\nURL shortener system design starts", text)
+        self.assertIn("## More in this series\n\n- Previous episode: [Rate Limiter System Design: The Complete Interview Answer](/articles/rate-limiter-system-design)", text)
+        self.assertNotIn("youtube:", text)  # no video yet
+        # once the video is up: embedded on the page, its thumbnail the share picture; the slug stays
+        store.update_project(b["id"], {"status": {"uploadUrl": "https://youtu.be/dQw4w9WgXcQ?si=x"}})
+        _, text = store.blog_file(b["id"])
+        self.assertIn('youtube: ["https://youtu.be/dQw4w9WgXcQ"]\nthumbnail: "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg"', text)
+        _, warnings = store.write_blog(b["id"], {"slug": "a-new-address"})
+        self.assertEqual(store.get_project(b["id"])["details"]["blog"]["slug"], "url-shortener-system-design")
+        self.assertIn('the slug stays "url-shortener-system-design": the video is up and its description links there', warnings)
+        self.assertIn("## Blog post\n\nAddress: https://algoinsight.io/articles/url-shortener-system-design", store.details_markdown(b["id"]))
+        # the user's own edits in Details go through the same cleaning
+        store.update_project(b["id"], {"details": {"blog": {"category": "Gardening", "tags": ["URL Shortener", "url shortener"]}}})
+        blog = store.get_project(b["id"])["details"]["blog"]
+        self.assertEqual((blog["category"], blog["tags"]), ("Other", ["URL Shortener"]))
+        with self.assertRaises(StoreError):
+            store.blog_file(store.create_project("No post", "16:9")["id"])
+        # Claude's tool and its brief
+        self.assertIn("write_blog", {t["name"] for t in TOOLS})
+        self.assertIn("write_blog", TOOL_LABELS)
+        self.assertIn("# The blog post", SYSTEM_PROMPT)
+        self.assertIn("Never write the website's address or the blog post's link either", SYSTEM_PROMPT)
+        self.assertEqual(pb.youtube_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=4"), "dQw4w9WgXcQ")
+        self.assertEqual(pb.youtube_id("https://vimeo.com/123"), "")
+
+    def test_blog_warnings_pass_a_good_post(self):
+        from motion import publishing as pb
+
+        para = "A rate limiter decides how many requests one user may send, and a good rate limiter system design answer explains why. " * 6
+        md = "\n\n".join(
+            [para]
+            + [f"## Part {i}\n\n{para * 2}\n\nSee [the guide](/system-design/guide) and [practice](/system-design/practice)." for i in range(5)]
+            + ["## Key takeaways\n\n- One", "## Frequently asked questions\n\n### Why?\n\nBecause."]
+        )
+        blog = {
+            "title": "Rate Limiter System Design: The Complete Interview Answer",
+            "metaTitle": "Rate Limiter System Design Interview Answer",
+            "metaDescription": "Rate limiter system design for interviews: requirements, HTTP 429, memory maths, fail open vs closed, fixed vs sliding window and Redis.",
+            "excerpt": "What a strong answer covers.",
+            "markdown": md,
+        }
+        self.assertEqual(pb.blog_warnings(blog, "rate limiter system design"), [])
+        dashed = {**blog, "markdown": md + "\n\nIt is crucial \u2014 and we delve in."}
+        w = pb.blog_warnings(dashed, "rate limiter system design")
+        self.assertTrue(any("1 em or en dashes" in x for x in w), w)
+        self.assertTrue(any('"delve"' in x for x in w), w)
+
+    def test_whatsapp_post_and_instagram_story_come_from_the_details(self):
+        from motion import social
+
+        store = new_store()
+        pl = store.create_collection("youtube", "System Design Interview")
+        store.create_project("Design a Rate Limiter", "16:9", collection={"id": pl["id"]})
+        b = store.create_project("Design TinyUrl", "16:9", collection={"id": pl["id"]})
+        pid = b["id"]
+        # the story needs the YouTube title first
+        with self.assertRaises(StoreError):
+            store.story_page(pid, b"jpeg", "http://127.0.0.1:8765")
+        store.write_details(pid, youtube={
+            "title": "URL shortener system design: design TinyURL step by step",
+            "description": "URL shortener system design, step by step.\n\nIn this video:\n- Short codes\n- Redirects that stay fast\n\nYour turn: would you hash the long URL or use a key generator? Tell me why in the comments.\n\n{chapters}",
+        })
+        store.write_blog(pid, {"title": "URL Shortener System Design", "slug": "url-shortener-system-design", "markdown": "Text."})
+        post = store.details_view(pid)["whatsapp"]
+        self.assertTrue(post.startswith("\U0001F3AC *New video: URL shortener system design: design TinyURL step by step*\n_System Design Interview \u00b7 Episode 2_\n\nURL shortener system design, step by step."))
+        self.assertIn("*In this video*\n- Short codes\n- Redirects that stay fast", post)
+        self.assertIn("Watch: <the YouTube link: save it in Details, Status>", post)  # until the link is saved
+        self.assertIn("Read the write-up: https://algoinsight.io/articles/url-shortener-system-design?utm_source=whatsapp&utm_medium=social&utm_campaign=url-shortener-system-design", post)
+        self.assertTrue(post.endswith("Your turn: would you hash the long URL or use a key generator? Answer in the video's comments."))
+        store.update_project(pid, {"status": {"uploadUrl": "https://youtu.be/dQw4w9WgXcQ"}})
+        self.assertIn("\u25B6\uFE0F Watch: https://youtu.be/dQw4w9WgXcQ\n", store.whatsapp_post(pid))
+        # the story page: the kit's colours, the title (its second half highlighted), the series, the question, the length
+        page = store.story_page(pid, b"\xff\xd8jpeg", "http://127.0.0.1:8765")
+        self.assertIn('<span>URL shortener system design:</span><span class="hl">design TinyURL step by step</span>', page)
+        self.assertIn("System Design Interview \u00b7 Episode 2", page)
+        self.assertIn("<b>Your turn:</b> would you hash the long URL or use a key generator?</p>", page)
+        self.assertNotIn("comments", page)
+        self.assertIn("data:image/jpeg;base64,", page)
+        self.assertIn("http://127.0.0.1:8765/api/motion/fonts.css?family=", page)
+        self.assertIn("youtube.com/@AlgoInsight_io", page)
+        self.assertEqual(social.story_colours({"extras": {"navy-deep": "#0c2e70", "mint": "#84ffc4"}})["hi"], "#84ffc4")
+        self.assertEqual(social.story_colours({"palette": {"ink": "red;}body{"}})["deep"], "#0a1633")  # never a raw value into the CSS
+        self.assertTrue(store.details_view(pid)["story"] is False)  # no thumbnail yet
+
     def test_thumbnail_colour_check(self):
         self.assertEqual(store_mod.thumbnail_colour_warnings({"pale": 0.2, "dark": 0.5, "vivid": 0.2}), [])
         pale = store_mod.thumbnail_colour_warnings({"pale": 0.8, "dark": 0.05, "vivid": 0.05})
@@ -691,7 +924,7 @@ class PublishingTests(unittest.TestCase):
             "at most 70 characters",
             "200 to 350 words",
             "A line {chapters} where the chapters go",
-            "The episodes either side by their titles",
+            "Never write the series lines yourself", "One question for the comments",
             "Hashtags: 3 to 5",
             "10 to 15 phrases",
             "four options, one clearly right",
@@ -924,6 +1157,87 @@ class KitIconsAndCastTests(unittest.TestCase):
         self.assertIn("server", [n for n, _ in starter["icons"]])
         self.assertEqual(len(starter["logos"]), len(kitdata.logo_index()))
 
+    def test_the_shape_library_is_there_and_searchable(self):
+        from motion import kitdata
+
+        shapes = kitdata.shape_index()
+        self.assertEqual(len(shapes), 116)
+        self.assertEqual(shapes["relational-db"]["label"], "Relational DB")
+        self.assertEqual(shapes["c4-person"]["texts"], ["User", "[person]", "Who it is or what it does? "])
+        self.assertEqual(shapes["c4-person"]["label"], "User")  # never a C4 type tag in brackets
+        # filler words were left out: no lorem ipsum, no coloured search-engine letters
+        self.assertEqual(shapes["web-app"]["texts"], ["Web Application"])
+        self.assertEqual(shapes["mobile-app"]["texts"], ["Mobile"])
+        self.assertEqual(kitdata.find_icons("message queue")["shapes"][0][0], "message-queue")
+        self.assertEqual(kitdata.find_icons("load balancer")["shapes"][0][0], "load-balancer")
+        self.assertIn("relational-db", [s[0] for s in kitdata.find_icons("database")["shapes"]])
+        self.assertEqual(kitdata.find_icons("decision")["shapes"][0][0], "flow-decision")
+        starter = kitdata.find_icons("")["shapes"]
+        self.assertEqual(len(starter), 34)
+        # the 6 px "Key" and "Value" inside the cache are left out as unreadable micro-text
+        self.assertIn(("cache", "Cache", ["Cache"]), [tuple(s) for s in starter])
+        # the flowchart symbols are drawn again as exact figures, with their words centred in them
+        self.assertEqual(shapes["flow-connector"]["texts"], ["A"])
+        self.assertEqual(shapes["dns"]["texts"], ["DNS"])
+
+    def test_the_shapes_geometry_is_exact(self):
+        """The catalogue's tidy pass (build-kit-shapes.mjs): what the hand drew nearly right is drawn exactly."""
+        cat = json.loads((Path(__file__).resolve().parent.parent / "frontend" / "public" / "assets" / "motion" / "kit" / "shapes" / "shapes.json").read_text(encoding="utf-8"))
+        by = {s["id"]: s for s in cat["shapes"]}
+        for s in cat["shapes"]:
+            texts = [e for e in s["elements"] if e["type"] == "text"]
+            biggest = max([t["fontSize"] for t in texts] or [0])
+            for e in s["elements"]:
+                if e["type"] == "ellipse" and not e.get("angle"):
+                    w, h = e["width"], e["height"]
+                    # nearly round is round
+                    self.assertFalse(w != h and abs(w - h) / max(w, h, 1) < 0.08, (s["id"], e["id"], w, h))
+                if e["type"] == "text":
+                    # no micro-text beside a label three times its size
+                    self.assertFalse(e["fontSize"] < 9 and e["fontSize"] < biggest * 0.35, (s["id"], e["text"]))
+            # the shape starts at (0, 0) after tidying (a line's points can reach left of its own x)
+            left = min((e["x"] + min([p[0] for p in e.get("points") or [[0, 0]]]) for e in s["elements"] if not e.get("angle")), default=0)
+            self.assertGreaterEqual(left, -0.01, s["id"])
+        # the flowchart symbols are exact figures: a 180 x 90 process box, a 100 px round connector, words centred
+        proc = by["flow-process"]["elements"]
+        self.assertEqual((proc[0]["type"], proc[0]["width"], proc[0]["height"]), ("rectangle", 180, 90))
+        self.assertAlmostEqual(proc[1]["x"] + proc[1]["width"] / 2, 90, places=1)
+        conn = by["flow-connector"]["elements"][0]
+        self.assertEqual((conn["type"], conn["width"], conn["height"]), ("ellipse", 100, 100))
+
+    def test_diagram_cards_the_library_draws_are_pointed_at_their_shapes(self):
+        src = (
+            '<div class="d-grid" data-id="g" data-cols="3">'
+            '<div class="ui-card node" data-cell="1 1" data-id="client"><span data-icon="smartphone"></span>Client</div>'
+            '<div class="ui-card node" data-cell="1 2" data-id="limiter"><span data-icon="gauge"></span>Limiter</div>'
+            '<div class="ui-card node" data-cell="1 3" data-id="db"><span data-icon="database"></span>Orders</div>'
+            '<div class="x-draw" data-cell="2 3" data-id="cache" data-shape="cache"></div>'
+            '</div><script>tl.set($("client"), {x: 0}, 0)</script>'
+        )
+        joined = " | ".join(check_scene(src, {}))
+        self.assertIn('client (icon smartphone): data-shape="mobile-app"', joined)
+        self.assertIn('db (icon database): data-shape="relational-db"', joined)
+        self.assertNotIn("limiter", joined.split("Diagram components")[-1])  # a gauge has no shape: it stays a card
+        # a card with an icon outside a diagram (a feature row) is left alone
+        plain = check_scene('<div class="ui-card" data-id="f"><span data-icon="database"></span>Backups</div><script>tl.set($("f"), {x: 0}, 0)</script>', {})
+        self.assertFalse(any("Diagram components" in w for w in plain), plain)
+
+    def test_the_zema_kits_draw_diagrams_with_library_shapes(self):
+        from motion.prompts import SYSTEM_PROMPT
+        from motion.store import SEED_KITS
+
+        for kid in ("zema-global", "zema-global-navy"):
+            style = next(k for k in SEED_KITS if k["id"] == kid)["style"]
+            self.assertIn("library shapes on a d-grid", style)
+            self.assertLessEqual(len(style), 2000)
+        self.assertIn("A diagram's components are the library's ready-drawn shapes", SYSTEM_PROMPT)
+
+    def test_unknown_shapes_are_reported(self):
+        warnings = check_scene('<div class="x-draw" data-id="a" data-shape="relational-dbx"></div><script>tl.set($("a"), {x: 0}, 0)</script>', {})
+        self.assertIn('No shape "relational-dbx" in the shape library', " | ".join(warnings))
+        ok = check_scene('<div class="x-draw" data-id="a" data-shape="relational-db" data-label="Orders DB"></div><script>tl.set($("a"), {x: 0}, 0)</script>', {})
+        self.assertFalse(any("shape" in w for w in ok), ok)
+
     def test_unknown_icons_logos_and_people_are_reported(self):
         warnings = check_scene(
             '<div data-id="a" data-icon="databse">x</div><img data-id="b" data-logo="aws/s4">'
@@ -946,6 +1260,7 @@ class KitIconsAndCastTests(unittest.TestCase):
         self.assertIn("- meera: Meera, a backend engineer", SYSTEM_PROMPT)
         self.assertIn("never a letter in a circle", SYSTEM_PROMPT)
         self.assertIn('data-icon="name"', SYSTEM_PROMPT)
+        self.assertIn('data-shape="relational-db"', SYSTEM_PROMPT)
         self.assertIn("find_icons", [t["name"] for t in TOOLS])
 
 

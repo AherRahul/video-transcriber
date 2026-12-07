@@ -6,7 +6,7 @@
 //                  driven through window.MotionPlayer by Playwright.
 
 import type { Bundle, FromPlayer, ToPlayer } from "../types";
-import { Runtime, safeInsets } from "./runtime";
+import { Runtime, safeInsets, stageSafe } from "./runtime";
 
 const mode = new URLSearchParams(location.search).get("mode") === "render" ? "render" : "preview";
 document.documentElement.dataset.mode = mode;
@@ -82,7 +82,8 @@ function startPreview() {
     stage.style.transform = `translate(${ox}px, ${oy}px) scale(${scale})`;
     guides.style.transform = stage.style.transform;
     if (b) {
-      const s = safeInsets(b.aspect, w, h);
+      // a plain kit's large frame moves the safe area clear of its logo and web address cards
+      const s = b.theme === "paper" ? safeInsets(b.aspect, w, h) : stageSafe(b);
       Object.assign(guides.style, { width: `${w}px`, height: `${h}px` });
       const inner = guides.firstElementChild as HTMLDivElement;
       Object.assign(inner.style, { top: `${s.top}px`, right: `${s.right}px`, bottom: `${s.bottom}px`, left: `${s.left}px` });
