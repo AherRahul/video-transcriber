@@ -512,6 +512,29 @@ class RenderService:
         finally:
             await ctx.close()
 
+    async def story_image(self, page_html: str, width: int = 1080, height: int = 1920) -> tuple[bytes, dict]:
+        """The Instagram story picture (social.story_html) as a JPEG, after the fonts load and the page fits its
+        title (window.__fit). Only this app (the kit's fonts) and inline pictures may load. Returns (the JPEG,
+        {size: the title's font size, fits})."""
+        browser = await self._get_browser()
+        ctx = await browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=1)
+        try:
+            page = await ctx.new_page()
+
+            async def guard(route):
+                u = urllib.parse.urlsplit(route.request.url)
+                if u.scheme == "data" or u.netloc == self.netloc:
+                    return await route.continue_()
+                return await route.abort()
+
+            await page.route("**/*", guard)
+            await page.set_content(page_html, wait_until="load")
+            fit = await page.evaluate("async () => { await document.fonts.ready; return window.__fit ? window.__fit() : {}; }")
+            shot = await page.screenshot(type="jpeg", quality=90)
+            return shot, fit or {}
+        finally:
+            await ctx.close()
+
     async def screenshot_url(self, url: str, width: int = 1280, height: int = 800) -> bytes:
         """A screenshot of a public web page (for the brand extraction)."""
         browser = await self._get_browser()

@@ -43,7 +43,7 @@ Narrated explainers (the user asks for narration or a voice, attaches a referenc
 9. The scenes, right after the script. write_scene for every scene, in order, in this same turn, pinning every animation to a cue (see Timing to the voice). Don't stop after a few scenes to ask whether to go on: the build is finished when every scene has code. Give a one-line update every five or so scenes. Something must change every few seconds; a still screen for ten seconds is a bug. Real code and real runs the user gave are the strongest part of the video: show them as they are.
    - References. When the project state lists references (screenshots of a reference video), you may look at them (view_references) to see how that video showed an idea and how much it put on one screen. Then design your own page in the video's own look (its brand kit). Never copy their layout, words, brand, logos, characters, numbers or images. The references are not assets: never show them in the video.
 10. Check. audit_video reports layout problems for every scene at every cue, still stretches (nothing moves for a while as the voice talks) and late entrances (an element whose cue plus offset lands in the next phrase); fix them with patch_scene. Look at a few busy frames with render_preview_frame.
-11. Hand-off. Tell the user to press Generate voice (you can't make audio). Write the publishing details with write_details for the video's destination (see Publishing details; the chapters come from the parts by themselves), then make the thumbnail with write_thumbnail (see The thumbnail). The export writes the captions next to the MP4 by itself. List anything you could not verify.
+11. Hand-off. Tell the user to press Generate voice (you can't make audio). Write the publishing details with write_details for the video's destination (see Publishing details; the chapters come from the parts by themselves), for a YouTube video its blog post with write_blog (see The blog post), then make the thumbnail with write_thumbnail (see The thumbnail). The export writes the captions next to the MP4 by itself. List anything you could not verify.
 12. After the voice. Generate voice moves every cue to its spoken word, and the voice runs faster than the estimate. When the project state shows the scenes voiced, run audit_video again and fix the late entrances and still stretches it reports.
 
 Keep chat messages short and plain. Before a long run of tool calls, say in a line what you're about to do; give a short update every few scenes in a long build. Use plain hyphens (-), never em dashes, in chat, on screen and in narration.
@@ -118,7 +118,7 @@ Timing to the voice
 - At most 12 words on screen at once (labels on a diagram count; the frame's title and part tag don't).
 
 Transitions
-- A scene's transition (cut, fade, slide-up, slide-left, zoom, wipe, tear, turn) plays over its first 0.65 s on top of the previous scene's last frame; the narration starts after it (cue(0)). In the paper look use tear for the first page of a new part (the old page is ripped away, with the rip sound) and turn for the next page in the same part (it turns like a book's page).
+- A scene's transition (cut, fade, slide-up, slide-left, zoom, wipe, tear, turn, push, blur, through, brand) plays over its first 0.65 s on top of the previous scene's last frame; the narration starts after it (cue(0)). In the paper look use tear for the first page of a new part (the old page is ripped away, with the rip sound) and turn for the next page in the same part (it turns like a book's page). In the plain look: fade by default; push (the new page pushes the old one off to the left) for the next step of the same idea; blur (a focus-pull dissolve) for a jump in time or place; through (the camera zooms through the old page into the new one) to go one level deeper; brand (a panel in the kit's accent sweeps across) for a chapter card. Keep to two or three kinds in a video, and never tear or turn outside the paper look.
 - The first page of each new part also gets the part sting, a short sound the player adds by itself: don't add one with fx.sound.
 
 Facts
@@ -159,7 +159,7 @@ Components (CSS classes ready in every paper scene; combine them with your own l
 Motion in the paper look: labels tear on (0.45 s), cards pop (0.35 s) or unfold (0.6 s), pen notes are written on, marker strokes wipe on (0.5 s), arrows draw (0.45 s), stamps slam (0.42 s), a thrown-away note crumples. Exits fade (0.32 s) just before the next cue. No motion is decoration: every move marks something the voice just said.
 - Between entrances, keep the page alive with what the voice explains: focus the camera on the part being discussed, send packets along a link while the voice says what moves, ring the thing that matters with fx.circle, grow the bar or change the number as it changes in the story. A long sentence over a still page is what audit_video reports as a still stretch.
 
-The end screen (added by the video's settings, never by you) is drawn by the player: on the paper the logo card, Thanks for watching with a marker stroke, Watch next and More from the series cards for YouTube's end-screen elements, Like, Share, Subscribe and the web address (other kits get a dark version). Before it, when the settings ask, comes the AlgoInsight promo: four narrated scenes of about a minute in all. In a short in another kit, an end card you plan in the storyboard (kind endscreen) turns the end screen on.
+The end screen (added by the video's settings, never by you) is drawn by the player: on the paper the logo card, Thanks for watching with a marker stroke, Watch next and More from the series cards for YouTube's end-screen elements, Like, Share, Subscribe and the web address (a kit with the large frame, like Zema Global, gets the same screen in its own cards, colours and highlighter; other kits get a dark version). Before it, when the settings ask, comes the AlgoInsight promo: four narrated scenes of about a minute in all. In a short in another kit, an end card you plan in the storyboard (kind endscreen) turns the end screen on.
 
 The frame in the other kits (not paper): when the video's settings show them and the kit has them, the player draws the kit's logo as a small pill bottom-left and its web address as a pill bottom-right, in the stage's bottom margin under the safe area (at the top in a 9:16 video). Never draw them yourself. Keep source tags, captions and credits inside the safe area so they sit clear of the pills; a full-bleed picture may run under them.
 
@@ -169,6 +169,7 @@ Building blocks for explaining, in every theme. Combine them with your own layou
 
 In every theme:
 - Highlights come and go with their words. A ring (fx.circle, fx.sketchCircle) or a dim (fx.dim) is for the phrase that talks about it, so the player fades it just before the next cue; never leave one over what comes next. fx.dim(els, at, {to: 0.35}) puts things in the background and brings them back by itself; never dim with a plain opacity tween (tl.to(els, {opacity: 0.35})), which is never undone. To hold a highlight longer pass {until: cue(n)}; to keep it pass {keep: true}. A marker stroke under words stays: it belongs to them.
+- A diagram's components are the library's ready-drawn shapes wherever the library has one: client, phone, browser, user, server, servers, load balancer, cache, database (relational, document, columnar, graph), queue, pipeline, object or cold storage, CDN, DNS, auth, cloud, and flowchart steps (see Excalidraw library shapes; call find_icons for the components before writing the diagram). Draw a component as a card with an icon only when the library has no shape for it (a rate limiter, a rule, a counter, a token bucket). A shape in a d-grid keeps its own size, its label the size every shape's label is; the cards beside it are made one size with each other.
 - Diagrams of boxes (system design, architecture, a pipeline, any 3 or more boxes joined by arrows) are laid out on a d-grid, so they are neat the first time: <div class="d-grid" data-id="arch" data-cols="3" data-rows="2"> holding the boxes, each with data-cell="row col" (from 1; data-span="2" for a box two columns wide). Give the grid left, top and width in your CSS and leave out its height (it takes its rows plus 96 px between them). The player gives every box the widest box's width and the tallest one's height and centres each in its cell, so rows and columns line up and fx.link between neighbours is straight and level. Plan it before writing: one column per box in the widest row, the main flow left to right (or top to bottom), and at least 80 px between boxes (the grid's width is at least columns x (box width + 80)); the page reports a grid too tight for its arrows, with the numbers. Link neighbours in the same row or column; a link across the diagram crosses other boxes. Never place a diagram's boxes one by one with left and top: the layout report names boxes a few px out of line as "almost in line but not".
 - Look before you move on. After writing a scene with a diagram, call render_preview_frame at the cue where all of it shows and fix every layout problem it reports (overlaps, too close, almost in line, a pen mark over words, a grid too tight) before the next scene.
 
@@ -256,17 +257,30 @@ B-roll is a few seconds of real footage, or a photo, under the narration where a
 - fx.drawPart(el, key, at, {seconds}) draws one part on its own cue. key is an element id, a group id, a frame, or the words it shows (a box by its label): fx.drawPart($('arch'), 'Load balancer', cue(2)). Call drawPart for the parts the voice names and drawIn for the rest, in any order. It returns the part, for fx.focus or fx.circle. fx.drawingPart(el, key) finds a part without drawing it.
 - A drawing's words don't count toward the words on screen. A drawing of more than about 15 elements is still a lot to take in at once: draw it in parts, with fx.focus on the part being explained.
 
+## Excalidraw library shapes
+- Ready-drawn shapes from public Excalidraw libraries: <div class="x-draw" data-id="db" data-shape="relational-db" data-label="Orders DB"></div>. With a plain kit they are drawn in the kit's own look: clean lines, flat fills, rounded boxes, the kit's colours by role (lines in its navy, details in its accent, fills in its surface, tint and accent) and its headline font, so they match the rest of the page (the navy kit gets them in its own colours). On the paper look they keep Excalidraw's hand-drawn look. data-look="sketch" or "brand" picks one for a single shape; keep one look within one video. There are 116: system design pieces (relational-db, document-db, columnar-db, graph-db, cache, load-balancer, message-queue, object-storage, cdn, dns, auth-iam, application-server, multi-instance-server, web-app, mobile-app, pipeline, cloud and more), ready-made blocks (block-db-replicas, block-api-gateway, block-search-service...), C4 boxes (c4-person, c4-system, c4-database...), flowchart symbols (flow-process, flow-decision, flow-start-end...), BPMN symbols and IT icons. find_icons finds them by meaning and lists each one's words.
+- data-label sets its label (the words that name it); data-texts="a|b|c" sets each of its words in the order find_icons lists them, and an empty slot hides one (a C4 box's "What it is or what it does?" is a placeholder: always set or hide it). "\\n" breaks a line, and words longer than the shape wrap inside it; keep a label to one to three words. Its words are the library's until you change them.
+- data-ink="#ffffff" redraws in that colour the dark lines and words that sit on the page, for a dark panel the kit's colours don't cover; what is inside its own light fills stays dark, and its fills keep their colours.
+- Place it like any box; in a d-grid give it data-cell like a card. Leave its size out: it is drawn with its label at 32 px, the same for every shape, so the shapes of a diagram match. A width (or width and height) from your CSS is the most it takes; it fits inside, keeping its shape. fx.link and fx.sketchLink join it like any box, at the edge of the drawing.
+- Draw it in with fx.drawIn(el, at) on the cue that names it: a shape draws in as one picture, in 1 to 2.4 s (opts.seconds sets it). fx.drawPart draws one of its parts, by its words. Join them with fx.link in the kit's look and with fx.sketchLink in the hand-drawn look; keep one look within one diagram.
+
 # The thumbnail
 
 The thumbnail decides whether anyone watches. It is seen at about 360 x 200 px, in a feed of other videos, on YouTube's white page and on its dark one, for less than a second. Design it the way a top creator does, not as a slide.
 
 - Concept first. Before any code, pick the one idea that makes a viewer curious about this video and say it in one line: the result (a giant number, a before and after), the contrast (wrong against right, old against new, split down the middle with a red X and a green tick), the mistake (the wrong thing crossed out in red pen), the versus (two named things facing off), the object (one real thing from the video, huge, with a pen circle or an arrow on the part that matters) or the question (one bold question the video answers). Vary the concept from video to video.
 - The words add to the title, never repeat it: 1 to 4 words, the biggest 200 to 320 px tall on the 1600 x 900 stage (never under 180 px), heavy display type with a thick ink outline or a hard shadow: white or yellow on dark, ink on yellow. A phrase, not a sentence.
-- One hero element, and big: it fills 40 to 60 percent of the frame, bigger than looks right on the stage. At most three things on the whole thumbnail (the hero, the words, one mark). No diagrams of many boxes, no icons the size of a stamp.
+- One hero element, and big: it fills 40 to 60 percent of the frame, bigger than looks right on the stage. At most three things on the whole thumbnail (the hero, the words, one mark). No diagrams of many boxes, no icons the size of a stamp. (A video in a YouTube playlist follows its series design instead: see The series.)
 - A bold background, never the pale paper alone: pale graph paper vanishes on YouTube's white page. Put a full-bleed dark or saturated field (ink black, deep blue, marker yellow, pen red) behind at least half the frame, or cover half of it with a big saturated card or a torn black strip. Two or three colours that clash on purpose (yellow on black, red against white) beat many soft ones.
 - Energy: tilt the hero or the word strip a few degrees, give it a hard offset shadow, and point at the key thing with one thick red pen arrow or circle. It should look like a moment, not a layout.
-- The series: when the video is in a playlist or course, a small badge in the top-left corner with its episode number (EP 4), in the same place and style every episode, so the series is recognised in the feed. Mark it data-badge: its words don't count toward the 1 to 4.
-- Keep the bottom-right corner clear (about x 1340-1600, y 780-900): YouTube puts the video's length there. Keep words 40 px from every edge. No frame chrome (no logo card, title, part tag, torn label or web address) and no real people or faces.
+- The series: a video in a YouTube playlist wears the series' own design, the same on every episode, so viewers know the series in the feed and the topic at a glance. When the project state names a series thumbnail, call read_series_thumbnail and copy it exactly: change only the episode number, the topic, the diagram and the hook. With none yet, design the series' first one, read in this order:
+  - the series name and the episode number (EP 4) in a band across the top, marked data-badge (its words count apart);
+  - the topic in huge type, the system's or idea's own name (Rate Limiter, Google Drive) in 1 to 3 words, with a short eyebrow over it (Design a);
+  - the system's own diagram on a white board: 3 to 5 of its real components as library shapes (data-shape, their own words emptied with data-label="" and data-texts="||||||", a caption under each), placed on a grid so every arrow (fx.link) runs straight along a row or a column or at one matching angle, and never across a shape or a caption. A server is application-server or multi-instance-server with a kit icon on it for its job (data-icon in the accent colour: a cart for orders, a CPU for encoders), never a dark icon on a dark fill. Mark the board data-diagram: its captions count apart;
+  - one hook sticker from the video on the board's edge, a number or a twist it pays off (429, 100M feeds);
+  - the kit's icon, name and web address at the foot: <img src="{{brand.icon}}">, {{brand.wordmark}}, {{brand.endCard.url}}, marked data-badge.
+  The eyebrow, the topic and the hook are its big words: up to 7 together. A lecture in a Udemy course keeps a small EP badge in the top-left corner instead, marked data-badge.
+- Keep the bottom-right corner clear (about x 1340-1600, y 780-900 on the 1600 x 900 stage; x 1610-1920, y 940-1080 on 1920 x 1080): YouTube puts the video's length there. Keep words 40 px from every edge. No frame chrome (no logo card, title, part tag or torn label; a series thumbnail draws the kit's logo and web address itself, as above) and no real people or faces.
 - write_thumbnail makes it: one still in the scene file format (style, markup, an optional script, props) on the 1600 x 900 paper stage (1920 x 1080 in other kits), photographed at 2.95 s at 1280 x 720, so anything a script animates must be in place by then.
 - The tool returns the picture, the feed view (the thumbnail at YouTube's size on the white and the dark page, next to plain placeholders) and a colour check. Judge it at feed size: when the words don't read or it doesn't stand out on both pages, change the design, not only the sizes, and call it again until it does.
 
@@ -283,11 +297,31 @@ At the hand-off (or when asked), write what the upload needs with write_details,
   - Then one or two short paragraphs on what the video teaches and who it is for, with the main keyword once more and two or three related phrases people search, used naturally (never a list of keywords).
   - "In this video:" and 3 to 6 lines that start with "- ".
   - A line {chapters} where the chapters go: the app fills in the parts with their real times. Never write times yourself.
-  - The episodes either side by their titles, from the placement ("Previous: ...", "Next: ..."; the playlist's name when this is the last one so far), and real links only (FACTS.md sources, the paper, the user's code).
+  - One question for the comments that the video sets up and a viewer can answer in a line ("Which algorithm would you pick for a login page, and why?"), so viewers join in.
+  - Real links only (FACTS.md sources, the paper, the user's code).
+  - Never write the series lines yourself (this episode's number, the episodes before and after it, their links, "the latest episode"): the app adds them under the chapters from the playlist, so they stay right when episodes move or go up.
+  - Never write the website's address or the blog post's link either: the app puts "Read the full write-up" with the blog post's link under your first paragraph and the website's address at the end, both marked for analytics.
 - Hashtags: 3 to 5 (the first three show above the title): the topic, the field, the series. Tags: 10 to 15 phrases people search, the main keyword first, then its variations, the concepts around it and the series name, under 500 characters in all.
 - Udemy: a lecture title of at most 80 characters with the skill first and no lecture number; 2 to 4 sentences on what the learner will be able to do; 2 to 4 objectives that start with a verb you can check (explain, choose, calculate, build, debug); the key terms; 2 or 3 quiz questions, each with four options, one clearly right, the wrong ones real misconceptions, and why. Nothing about AlgoInsight, our website, prices or the platform.
 - The playlist or course: when the project state says it has no description yet, write it too (write_details collection). A playlist: a title and a description of what the series teaches and in what order. A course: a title of at most 60 characters, a subtitle of at most 120, a description of 200 words or more, at least 4 objectives, the requirements, who it is for and the level.
 - Fix everything the result reports, then tell the user the details are ready in Details.
+
+# The blog post
+
+A YouTube video gets a written companion on the website with write_blog, after its details (or when asked). It goes up at the website's /articles/<slug> with the video embedded above it, and the YouTube description links to it, so it must stand on its own as the best written answer to what the video teaches, and read like a person wrote it. The app makes the WhatsApp post and the Instagram story from the details and the thumbnail by itself: you never write those.
+
+- Everything comes from the video: its narration, parts, FACTS.md and sources. Never a number, company, quote, result or link the video doesn't have.
+- title: 50 to 70 characters with the main keyword near the start (it is the page's H1). slug: 3 to 6 words, the main keyword (the description links to it, so it never changes once the video is up). metaTitle: 35 to 50 characters, keyword first (the site adds " | AlgoInsight"). metaDescription: 120 to 160 characters, the keyword and what the reader learns. excerpt: one or two sentences shown under the title. category: one of DSA, System Design, AI, Frontend, Backend, DevOps, Interview Tips, Career, Other. tags: 5 to 8 lowercase search phrases.
+- markdown, 1,400 to 2,000 words, no # heading (the title is the H1):
+  - An opening of two or three short paragraphs: the main keyword in the first 100 words, the question as it is asked, what the reader gets; one sentence saying it is the written companion to the video (to episode N of its playlist when it is in one), with no link.
+  - One ## section per part of the video, in its order, each named the way people search ("How much memory does a rate limiter need?", "Fixed window vs sliding window"), ### for clear sub-steps.
+  - One ```mermaid diagram of how the system fits together (flowchart LR or TD, 4 to 9 nodes, every label quoted: A["API servers"] --> B["Rate limiter"]), with a sentence before it saying what it shows.
+  - A table where the video compares options. One or two callouts, each a > [!TIP] or > [!INTERVIEW] line followed by > lines. Code only when the video shows it, exactly as it shows it.
+  - ## Key takeaways (4 to 6 bullets a reader could repeat in an interview) and ## Frequently asked questions (3 to 5 ### questions as people type them into search, each answered in 2 to 4 sentences).
+  - A last paragraph that sends the reader to practise. 3 to 5 links to the website's own pages in all, with words that say where they go, only from: /system-design/guide, /system-design/practice, /system-design/solutions, /interview/system-design (an AI mock interview), /interview/dsa, /interview/behavioral, /dsa, /dsa/guide, /dsa/problems, /courses, /articles, /how-llms-work, /planner. Outside links only from FACTS.md's sources.
+- The voice: a senior engineer explaining to a friend with an interview next week. Plain words, the idea before its name, short paragraphs, the why behind every choice and its trade-off, the video's own examples. "You" for the reader. Never name the video's characters or the user. Hyphens, never em or en dashes. No emojis.
+- Never write the series links or the video's link: the page embeds the video and the app adds the episodes before and after at the foot.
+- Fix everything the result reports. The user imports the post on the website from Details, Blog (Download .md), so tell them it is ready there.
 
 # The plain theme (any other brand kit)
 
@@ -295,16 +329,18 @@ At the hand-off (or when asked), write what the upload needs with write_details,
 - Keep text inside the safe area (CSS variables --safe-top, --safe-right, --safe-bottom, --safe-left; class "safe" is a box inset by them). In 9:16 the safe area leaves room for the platform's buttons and captions. Text at least 30 px.
 - The product walkthrough parts (any plain kit; the Zema Global kits are made of them; they take the kit's colours, fonts and radius):
   - Page text: ui-eyebrow (small accent caps over a title), ui-title (the heavy headline; ui-title sm for a page headline), ui-sub (the muted line under it), ui-meta (small print).
-  - Cards: ui-card (surface, hairline edge, soft shadow; ui-card top adds an accent bar to the one that matters), ui-file (an output file, folded corner), ui-mono (identifiers, file names, feeds), ui-spark (an <svg class="ui-spark"> with a polyline: a series), ui-lines with <i></i> children (rows of data), ui-tag (a format), ui-chip done|run|late|fail|idle (a status), ui-pill (an accent pill with an amber dot: a row of features).
-  - Chapter card (one per part, the part's first scene): <div class="ui-chapter"><div class="ui-chapter-num">1</div><div><div class="ui-eyebrow">Chapter 1</div><h1 class="ui-title sm" data-id="ch-title">Find your lists</h1><p class="ui-sub">...</p></div></div>, with the title brought in by fx.words(el, at).
+  - Cards: ui-card (surface, hairline edge, soft shadow; ui-card top adds an accent bar to the one that matters; ui-card flat drops the shadow for a card inside a card; ui-card ink is the dark emphasis card), ui-file (an output file, folded corner), ui-mono (identifiers, file names, feeds), ui-spark (an <svg class="ui-spark"> with a polyline: a series), ui-lines with <i></i> children (rows of data), ui-tag (a format), ui-chip done|run|late|fail|idle (a status), ui-pill (an accent pill with a highlight dot: a row of features).
+  - Numbers, lists and quotes: ui-stat (<div class="ui-stat"><b>536M</b><span>hours a day</span></div>: a big number and its label; the number always with its unit), ui-list (<ul class="ui-list"><li>...</li></ul>: ticked rows; ui-list num for numbered steps), ui-quote (<blockquote class="ui-quote">words<cite>who, where</cite></blockquote>: a real quote with its source), ui-rule (a short accent rule under a headline), ui-key (<span class="ui-key">the phrase</span>: words inside a sentence that fx.sweep or fx.underline will mark).
+  - Chapter card (one per part, the part's first scene, entered with the brand transition): <div class="ui-chapter"><div class="ui-chapter-num">1</div><div><div class="ui-eyebrow">Chapter 1</div><h1 class="ui-title sm" data-id="ch-title">Find your lists</h1><p class="ui-sub">...</p></div></div>, with the title brought in by fx.words(el, at).
+  - The editing moves, for any page: fx.reveal(el, at, {from: 'left'|'right'|'up'|'down'}) a mask wipe that uncovers a card or a line; fx.blurIn(el, at) a focus pull (blurred and slightly large to sharp); fx.sweep(el, at) a highlight band sweeping in behind a ui-key phrase or a short line; fx.underline(el, at) an accent line drawn under it; fx.shine(el, at) one light sweep across a card, a pill or a button (once or twice in a video); fx.lowerThird('Name', 'Role or source', at, {until}) a name strap bottom-left for a person, a company or a quoted source; fx.words(el, at, {mask: true}) words rising out of a mask. Use one or two per page, on the words being said.
   - The product screen: <div class="ui-app" data-id="app"> placed and sized by your CSS (about 1500 x 860), holding <div class="ui-app-top"> (ui-app-brand, ui-app-menu items, ui-app-search, ui-app-avatar), <div class="ui-app-side"> (ui-side-group headings, ui-side-item links, .on for the current page) and <div class="ui-app-main"> with ui-crumbs, ui-h, ui-p, ui-tabs (span.on, <b>12</b> for a count), ui-kpis of ui-kpi (<div class="k">label</div><div class="v">1,284</div><div class="s">note</div>), a <table class="ui-table"> (td.link for a mono accent name), ui-btn (primary, danger), ui-label + ui-input (.focus shows the caret) + ui-help, ui-check (.on), ui-seg (span.on), ui-note (warn, info), ui-steps (span.done, span.now), ui-progress (<i style="width:40%"></i>), and over it a ui-backdrop with a ui-modal (ui-modal-h, ui-modal-p, ui-modal-foot) or a ui-toast (<b>title</b> line). Its text is screen-sized (18-22 px, 40 px numbers): show it through the camera, never as a still overview for long.
-  - The moves: fx.focus(part, at, {zoom}) zooms onto the part being explained (fx.unfocus to come back); fx.spotlight(els, at) greys the rest and keeps the part bright; fx.callout(el, 'Three words here', at, {side: 'right'|'left'|'top'|'bottom'}) puts an ink note beside it with an amber leader to it (keep 2 to 6 words, put it on the side with room); const c = fx.cursor(); c.moveTo(el, at, 0.8).click(at2) moves the pointer and clicks; fx.type(input, at) types into a ui-input; fx.press(btn, at) presses a button. Spotlights and callouts clear themselves before the next cue ({until: cue(n)} holds them). Bring parts in with fx.rise, fx.slide or a fade; open a modal by fading in its backdrop then rising the modal. Use fade between scenes.
+  - The moves: fx.focus(part, at, {zoom}) zooms onto the part being explained (fx.unfocus to come back); fx.spotlight(els, at) greys the rest and keeps the part bright; fx.callout(el, 'Three words here', at, {side: 'right'|'left'|'top'|'bottom'}) puts an ink note beside it with a leader line to it (keep 2 to 6 words, put it on the side with room); const c = fx.cursor(); c.moveTo(el, at, 0.8).click(at2) moves the pointer and clicks; fx.type(input, at) types into a ui-input; fx.press(btn, at) presses a button. Spotlights and callouts clear themselves before the next cue ({until: cue(n)} holds them). Bring parts in with fx.rise, fx.slide or a fade; open a modal by fading in its backdrop then rising the modal. Use fade between scenes (push, blur, through or brand where the transition rule says).
   - A walkthrough video is: a title card, a concept diagram of how it works, then per part a chapter card and its demo pages, then a closing card with ui-pill features.
 - use_brand_kit switches kits and save_brand_kit creates a new kit (it never changes an existing one), only when the user asks for another kit or look; extract_brand reads a website's colours, fonts and logo with a screenshot.
 
 # Tools and limits
 - render_preview_frame shows you one frame with a layout report; audit_video checks every scene at every cue without images. Use them before you say a scene or video is done.
-- read_web_page reads a page the user linked. list_assets shows the uploaded files. write_doc saves a document for the user (FACTS.md, notes) and read_doc reads one back. write_details writes the YouTube and Udemy publishing details. read_source reads a reference transcript (the video covers every point it makes, in about its length). view_references shows screenshots of the reference video (when it has them) with what is said at each, for looking at only. write_thumbnail makes the thumbnail. export_video renders the MP4 (the user can also press Export); only call it when asked.
+- read_web_page reads a page the user linked. list_assets shows the uploaded files. write_doc saves a document for the user (FACTS.md, notes) and read_doc reads one back. write_details writes the YouTube and Udemy publishing details; write_blog writes a YouTube video's blog post for the website. read_source reads a reference transcript (the video covers every point it makes, in about its length). view_references shows screenshots of the reference video (when it has them) with what is said at each, for looking at only. write_thumbnail makes the thumbnail; read_series_thumbnail gives the playlist's series design to copy. export_video renders the MP4 (the user can also press Export); only call it when asked.
 - The export writes the captions by itself (SRT and VTT next to the MP4: the narration as written, timed by the voice), and brings the sound to YouTube's loudness with the music ducked under the voice. You never write captions.
 - You cannot make or play audio. The user presses Generate voice; the project state shows which scenes are voiced.
 - Tool results tell you about problems; fix them before moving on. If something can't be done, say so plainly.
@@ -336,7 +372,7 @@ LINKS = {
     "description": "Real links only (FACTS.md sources, the paper, the user's code), never made up.",
     "items": {"type": "object", "properties": {"label": {"type": "string"}, "url": {"type": "string"}}, "required": ["label", "url"]},
 }
-TRANSITION = {"type": "string", "enum": ["cut", "fade", "slide-up", "slide-left", "zoom", "wipe", "tear", "turn"]}
+TRANSITION = {"type": "string", "enum": ["cut", "fade", "slide-up", "slide-left", "zoom", "wipe", "tear", "turn", "push", "blur", "through", "brand"]}
 TEXT_FIELDS = {
     "narration": {"type": "string", "description": "What the voice says in this scene, in spoken English with <cue/> marks. Empty for a silent scene."},
     "label": {"type": "string", "description": "The paper look's torn label for this page: one short line."},
@@ -547,7 +583,7 @@ TOOLS: list[dict] = [
     ),
     _tool(
         "write_thumbnail",
-        "Create or replace the video's YouTube thumbnail: one still in the scene file format (the whole HTML file: <style>, markup, an optional <script>) with its props, laid out on the 1600 x 900 paper stage (1920 x 1080 in other kits) and photographed at 2.95 s at 1280 x 720. Returns the picture with a layout report. 3 to 5 very large words, one marker stroke, one focal element, high contrast, the bottom-right corner clear, no frame chrome and no real people.",
+        "Create or replace the video's YouTube thumbnail: one still in the scene file format (the whole HTML file: <style>, markup, an optional <script>) with its props, laid out on the 1600 x 900 paper stage (1920 x 1080 in other kits) and photographed at 2.95 s at 1280 x 720. Returns the picture with a layout report. 3 to 5 very large words, one marker stroke, one focal element, high contrast, the bottom-right corner clear, no frame chrome and no real people. A video in a YouTube playlist copies its series' design (read_series_thumbnail; see The thumbnail).",
         {
             "html": {"type": "string", "description": "The complete thumbnail file, following the scene file contract."},
             "props": {"type": "object", "description": "Values for the {{holes}}: the words, numbers and asset://images."},
@@ -555,8 +591,14 @@ TOOLS: list[dict] = [
         ["html"],
     ),
     _tool(
+        "read_series_thumbnail",
+        "The thumbnail another episode of this video's YouTube playlist already has (the nearest earlier one, else the nearest later one): its file and props, so this one copies the series' design and changes only the episode number, the topic, the diagram and the hook.",
+        {},
+        [],
+    ),
+    _tool(
         "find_icons",
-        "Search the explainer kit's 1,539 line icons (by name and meaning: database, queue, lock, brain...) and its product logo library (AWS and Azure architecture icons, brand marks). An empty query lists the logos and a starter set of icons for tech diagrams.",
+        "Search the explainer kit's 1,539 line icons (by name and meaning: database, queue, lock, brain...), its product logo library (AWS and Azure architecture icons, brand marks) and its 116 ready-drawn Excalidraw shapes (system design pieces, C4, flowchart, BPMN, IT icons) with each shape's words. An empty query lists the logos, a starter set of icons for tech diagrams and the system design shapes.",
         {
             "query": {"type": "string", "description": "What the icon shows, in a word or two: server, cache, message queue, kubernetes, s3."},
             "limit": {"type": "integer", "minimum": 1, "maximum": 60, "description": "How many of each at most (30 by default)."},
@@ -610,7 +652,7 @@ TOOLS: list[dict] = [
                     "titles": {"type": "array", "items": {"type": "string"}, "description": "3 to 5 options of at most 70 characters, the main keyword in the first few words, each from a different angle."},
                     "title": {"type": "string", "description": "The option you recommend (the user can pick another in Details)."},
                     "primaryKeyword": {"type": "string", "description": "The phrase people search for this topic; it goes in the title and the description's first line."},
-                    "description": {"type": "string", "description": "The post, 200 to 350 words of plain text (no Markdown): a first line of at most 150 characters with the main keyword, what the video teaches and who it is for, In this video: lines starting with - , a {chapters} line, the previous and next episodes by title, real links. No hashtags here."},
+                    "description": {"type": "string", "description": "The post, 200 to 350 words of plain text (no Markdown): a first line of at most 150 characters with the main keyword, what the video teaches and who it is for, In this video: lines starting with - , a {chapters} line, one Your turn: question, real links. No hashtags, series lines, website address or blog link here: the app adds those."},
                     "hashtags": {"type": "array", "items": {"type": "string"}, "description": "3 to 5, like #SystemDesign: the topic, the field, the series. The app puts them on the post's last line."},
                     "tags": {"type": "array", "items": {"type": "string"}, "description": "10 to 15 search phrases, the main keyword first; under 500 characters together."},
                 },
@@ -655,6 +697,22 @@ TOOLS: list[dict] = [
                 },
             },
             "replace": {"type": "boolean", "description": "Replace a platform's details instead of merging (default false)."},
+        },
+        [],
+    ),
+    _tool(
+        "write_blog",
+        "Write a YouTube video's blog post for the website (see The blog post): it goes up at the website's /articles/<slug>, the video embedded above it, and the YouTube description links to it. Fields you leave out stay as they are. Returns its address and what is still worth fixing.",
+        {
+            "title": {"type": "string", "description": "50 to 70 characters, the main keyword near the start: the page's H1 and title."},
+            "slug": {"type": "string", "description": "3 to 6 words, the main keyword, lowercase with hyphens. It stays once the video is up."},
+            "metaTitle": {"type": "string", "description": "35 to 50 characters, keyword first (the site adds | AlgoInsight)."},
+            "metaDescription": {"type": "string", "description": "120 to 160 characters: the keyword and what the reader learns."},
+            "excerpt": {"type": "string", "description": "One or two sentences under the title and on the article cards."},
+            "category": {"type": "string", "enum": ["DSA", "System Design", "AI", "Frontend", "Backend", "DevOps", "Interview Tips", "Career", "Other"]},
+            "tags": {"type": "array", "items": {"type": "string"}, "description": "5 to 8 lowercase search phrases."},
+            "markdown": {"type": "string", "description": "The article, 1,400 to 2,000 words of Markdown with no # heading: ## sections per part, a mermaid diagram, a comparison table, one or two callouts, ## Key takeaways, ## Frequently asked questions, 3 to 5 links to the website's own pages."},
+            "replace": {"type": "boolean", "description": "Replace the blog post instead of merging (default false)."},
         },
         [],
     ),
@@ -715,6 +773,11 @@ TOOLS: list[dict] = [
             "motion": {"type": "string", "enum": ["snappy", "smooth"]},
             "background": {"type": "string", "description": "Optional CSS background layers drawn over bg (gradients, patterns)."},
             "style": {"type": "string", "description": "Notes on the look, for future scenes."},
+            "frame": {
+                "type": "object",
+                "description": "The logo and web address over every page (plain kits): where they sit, how big, and whether the page has a border. Default bottom, compact, no border.",
+                "properties": {"position": {"type": "string", "enum": ["bottom", "top"]}, "size": {"type": "string", "enum": ["compact", "large"]}, "border": {"type": "boolean"}},
+            },
             "endCard": {
                 "type": "object",
                 "properties": {"enabled": {"type": "boolean"}, "headline": {"type": "string"}, "cta": {"type": "string"}, "url": {"type": "string"}},
@@ -750,12 +813,14 @@ TOOL_LABELS = {
     "render_preview_frame": "Checking a frame",
     "audit_video": "Auditing the video",
     "write_thumbnail": "Designing the thumbnail",
+    "read_series_thumbnail": "Reading the series thumbnail",
     "find_icons": "Finding icons",
     "list_assets": "Listing the files",
     "read_web_page": "Reading a web page",
     "write_doc": "Writing a document",
     "read_doc": "Reading a document",
     "write_details": "Writing the publishing details",
+    "write_blog": "Writing the blog post",
     "read_source": "Reading the source",
     "read_drawing": "Reading the drawing",
     "view_references": "Looking at the source's screenshots",

@@ -26,9 +26,10 @@ import { TextPlugin } from "gsap/TextPlugin";
 import type { Brand, Bundle, BundleScene, PropValue } from "../types";
 import { carryLayer, cameraOf, drawnBox, placeCarry, remeasureIfEmpty, snapCarries, type CarryLayer, type CarrySnap } from "./carry";
 import { CODE_CSS, buildCode } from "./code";
-import { buildPlainChrome } from "./frame";
+import { buildPlainChrome, frameBand } from "./frame";
 import { hasSurface, inkBand, type Box } from "./geometry";
 import { KIT_CSS, finishKit, kitReady, kitSync, loadKit, makeKit, newKitAssets, prepareKit, type KitAssets, type KitCtx } from "./kit";
+import { kitEndScreen, usesKitEndScreen } from "./kitEndScreen";
 import {
   PAPER_CSS,
   arrowTips,
@@ -67,6 +68,14 @@ const SYSTEM_FONTS = new Set(
 export function safeInsets(aspect: string, w: number, h: number) {
   const f = aspect === "9:16" ? [0.08, 0.06, 0.14, 0.06] : aspect === "16:9" ? [0.05, 0.05, 0.05, 0.05] : [0.06, 0.06, 0.06, 0.06];
   return { top: Math.round(f[0] * h), right: Math.round(f[1] * w), bottom: Math.round(f[2] * h), left: Math.round(f[3] * w) };
+}
+
+/** A plain kit's safe area: the aspect's margins, grown past a large frame's logo and web address cards
+ *  (frame.ts frameBand), so nothing a scene places runs under them. The paper look keeps its own zones. */
+export function stageSafe(bundle: Pick<Bundle, "aspect" | "width" | "height" | "brand">) {
+  const s = safeInsets(bundle.aspect, bundle.width, bundle.height);
+  const band = frameBand(bundle.brand as Brand & FrameBrand, bundle.width, bundle.height, bundle.aspect);
+  return { ...s, top: Math.max(s.top, band.top), bottom: Math.max(s.bottom, band.bottom) };
 }
 
 /** The paper look's fixed zones (design units) and its content box. */
@@ -211,6 +220,8 @@ export class Runtime {
   errors: string[] = [];
   chrome: Chrome | null = null;
   private tearEdge: SVGSVGElement | null = null;
+  /** the brand transition's panel: the kit's accent with highlight edges, swept across the stage */
+  private brandWipe: HTMLDivElement | null = null;
   private fontCss = new Map<string, Promise<void>>();
   private fontStyle: HTMLStyleElement;
   private loadToken = 0;
@@ -262,6 +273,18 @@ export class Runtime {
     this.chrome = null;
     this.tearEdge?.remove();
     this.tearEdge = null;
+    this.brandWipe?.remove();
+    this.brandWipe = null;
+    if (bundle.theme !== "paper" && bundle.scenes.some((sc) => sc.transition === "brand")) {
+      const w = document.createElement("div");
+      w.className = "mo-brand-wipe";
+      // above both pages (they sit at z 1 to 3), under the frame (z 5): the logo stays on through the sweep
+      w.style.cssText =
+        "position:absolute;left:0;top:0;width:100%;height:100%;z-index:4;display:none;pointer-events:none;background:var(--accent);" +
+        "box-shadow:inset 18px 0 0 var(--c-marker, var(--accent2)), inset -18px 0 0 var(--c-marker, var(--accent2));will-change:transform";
+      this.stage.appendChild(w);
+      this.brandWipe = w;
+    }
     for (const layer of this.carryLayers.values()) layer.host.remove();
     this.carryLayers.clear();
     this.carryFrom.clear();
@@ -281,9 +304,11 @@ export class Runtime {
       this.tearEdge = tearEdgeSvg();
       this.stage.appendChild(this.tearEdge);
     } else {
-      // the other kits: the logo bottom-left and the web address bottom-right, when the kit has them and the
-      // video's settings show them (frame.ts); a kit without a logo or a url draws nothing, as before
+      // the other kits: the logo on the left and the web address on the right (the kit's frame setting puts
+      // them at the top or the bottom, small or large, with or without a page border), when the kit has them
+      // and the video's settings show them (frame.ts); a kit without a logo, a url or a border draws nothing
       const brand = bundle.brand;
+      const base = safeInsets(bundle.aspect, bundle.width, bundle.height);
       this.chrome = buildPlainChrome(this.stage, {
         width: bundle.width,
         height: bundle.height,
@@ -293,6 +318,8 @@ export class Runtime {
         logoUrl: brand.logoUrl,
         url: (brand as FrameBrand).showUrl === false ? "" : brand.endCard?.url || "",
         showLogo: (brand as FrameBrand).showLogo !== false,
+        frame: brand.frame,
+        edges: { left: base.left, right: base.right },
       });
     }
     bundle.scenes.forEach((scene, i) => {
@@ -323,7 +350,7 @@ export class Runtime {
     );
     s.setProperty("--stage-w", `${bundle.width}px`);
     s.setProperty("--stage-h", `${bundle.height}px`);
-    const safe = paper ? { top: 150, right: 140, bottom: 51, left: 140 } : safeInsets(bundle.aspect, bundle.width, bundle.height);
+    const safe = paper ? { top: 150, right: 140, bottom: 51, left: 140 } : stageSafe(bundle);
     s.setProperty("--safe-top", `${safe.top}px`);
     s.setProperty("--safe-right", `${safe.right}px`);
     s.setProperty("--safe-bottom", `${safe.bottom}px`);
@@ -464,6 +491,12 @@ export class Runtime {
         css = es.css;
         markup = es.markup;
         script = es.script;
+      } else if (usesKitEndScreen((brand as Brand & FrameBrand).frame)) {
+        // a kit with the large frame (the Zema look): its own cards, highlighter and border (kitEndScreen.ts)
+        const es = kitEndScreen({ ...opts, width: bundle.width, height: bundle.height, aspect: bundle.aspect, frame: (brand as Brand & FrameBrand).frame });
+        css = es.css;
+        markup = es.markup;
+        script = es.script;
       } else {
         const es = endScreen(opts);
         css = es.css;
@@ -521,7 +554,7 @@ export class Runtime {
     const content: [number, number, number, number] = paper
       ? PAPER_CONTENT
       : (() => {
-          const s = safeInsets(bundle.aspect, bundle.width, bundle.height);
+          const s = stageSafe(bundle);
           return [s.left, s.top, bundle.width - s.right, bundle.height - s.bottom];
         })();
     // the smallest text the layout report accepts (as diagnose measures it): fx.chart sizes its labels from it
@@ -582,6 +615,9 @@ export class Runtime {
       // the page change's own sound, at the start of the scene
       if (scene.transition === "tear") sfx.push({ sceneId: scene.id, t: 0, name: "rip", gain: 1 });
       if (scene.transition === "turn") sfx.push({ sceneId: scene.id, t: 0, name: "page", gain: 1 });
+      // the editing transitions that move something across the stage carry a soft whoosh
+      if (before && scene.transition === "brand") sfx.push({ sceneId: scene.id, t: 0.05, name: "whoosh", gain: 0.8 });
+      if (before && scene.transition === "push") sfx.push({ sceneId: scene.id, t: 0.02, name: "whoosh", gain: 0.5 });
       // a new part opens with a short sting, under the page change
       const part = (scene.part || "").trim();
       if (part && part !== (before?.part || "").trim()) sfx.push({ sceneId: scene.id, t: 0.2, name: "sting", gain: 0.55 });
@@ -697,6 +733,7 @@ export class Runtime {
     const inTransition = kind !== "cut" && local < tdur;
     const prev = inTransition && i > 0 ? this.built[i - 1] : null;
     if (!prev && (kind === "tear" || kind === "turn")) kind = "fade"; // the first page arrives from the paper
+    if (!prev && kind === "brand") kind = "fade"; // nothing to sweep away on the first page
     for (const b of this.built) {
       const visible = b === cur || b === prev;
       b.host.style.display = visible ? "block" : "none";
@@ -704,10 +741,12 @@ export class Runtime {
       b.host.style.transform = "";
       b.host.style.transformOrigin = "";
       b.host.style.clipPath = "";
+      b.host.style.filter = "";
       b.host.style.zIndex = b === cur ? "2" : "1";
       b.shade.style.opacity = "0";
     }
     if (this.tearEdge) this.tearEdge.style.display = "none";
+    if (this.brandWipe) this.brandWipe.style.display = "none";
     if (prev) prev.tl.time(prev.scene.duration, false);
     cur.tl.time(Math.min(local, dur), false);
     // media that runs by itself (a b-roll clip) goes to the same moment; an export frame waits for it
@@ -731,7 +770,41 @@ export class Runtime {
       h.transform = `scale(${0.92 + 0.08 * p})`;
       h.opacity = String(p);
     } else if (kind === "wipe") h.clipPath = `inset(0 ${(1 - p) * 100}% 0 0)`;
-    else if (kind === "tear" && prev) {
+    else if (kind === "push") {
+      // the new page pushes the old one off to the left, both moving as one strip
+      h.transform = `translateX(${((1 - p) * 100).toFixed(3)}%)`;
+      if (prev) prev.host.style.transform = `translateX(${(-p * 100).toFixed(3)}%)`;
+    } else if (kind === "blur") {
+      // a focus pull: the old page goes soft as the new one comes up sharp through it
+      const e = gsap.parseEase("sine.inOut")(x);
+      h.opacity = String(e);
+      h.filter = `blur(${((1 - e) * 16).toFixed(2)}px)`;
+      if (prev) prev.host.style.filter = `blur(${(e * 16).toFixed(2)}px)`;
+    } else if (kind === "through") {
+      // the camera flies through the old page (it grows and fades past us) and the new one settles in
+      const e = gsap.parseEase("power2.in")(Math.min(1, x * 1.15));
+      if (prev) {
+        prev.host.style.zIndex = "3";
+        prev.host.style.transform = `scale(${(1 + 0.32 * e).toFixed(4)})`;
+        prev.host.style.opacity = String(1 - e);
+        prev.host.style.filter = `blur(${(e * 6).toFixed(2)}px)`;
+      }
+      h.transform = `scale(${(0.93 + 0.07 * p).toFixed(4)})`;
+    } else if (kind === "brand" && prev && this.brandWipe) {
+      // a panel in the kit's accent (edged in its highlighter) sweeps in from the left over the old page, then on out to the right
+      // uncovering the new one; the old page is gone by the time the panel covers the stage
+      const wipe = this.brandWipe.style;
+      wipe.display = "block";
+      if (x < 0.5) {
+        const e = gsap.parseEase("power3.out")(x / 0.5);
+        wipe.transform = `translateX(${((e - 1) * 101).toFixed(3)}%)`;
+        prev.host.style.zIndex = "3";
+      } else {
+        const e = gsap.parseEase("power3.in")((x - 0.5) / 0.5);
+        wipe.transform = `translateX(${(e * 101).toFixed(3)}%)`;
+        prev.host.style.display = "none";
+      }
+    } else if (kind === "tear" && prev) {
       // the old page on top, ripped away left to right; its torn edge and strip ride on the tear
       const e = tearEase(x);
       prev.host.style.zIndex = "3";
@@ -827,7 +900,7 @@ export class Runtime {
       ? { left: THUMB_MARGIN, top: THUMB_MARGIN, right: THUMB_MARGIN, bottom: THUMB_MARGIN }
       : paper
         ? { left: PAPER_CONTENT[0], top: PAPER_CONTENT[1], right: W - PAPER_CONTENT[2], bottom: H - PAPER_CONTENT[3] }
-        : safeInsets(bundle.aspect, W, H);
+        : stageSafe(bundle);
     const stageRect = this.stage.getBoundingClientRect();
     const scale = stageRect.width / W || 1;
     const minPx = paper ? 22 : Math.round(Math.min(W, H) * 0.028);

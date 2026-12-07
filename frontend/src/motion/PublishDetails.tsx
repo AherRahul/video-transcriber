@@ -9,7 +9,14 @@
 // - What gets pasted, and nothing else: YouTube's title, post description and tags; Udemy's lecture title,
 //   lecture description and quiz. Each has a copy button. "Write with Claude" (here, from the editor or from
 //   the library) sends Claude the ask and waits for its write_details; the user can then edit any of it.
-//   The description is plain text (YouTube shows Markdown as typed); its chapter lines follow the video.
+//   The description is plain text (YouTube shows Markdown as typed); its chapter lines follow the video, and
+//   the app adds the series lines and the website's links (the blog post's under the first paragraph).
+// - Blog: the video's written companion on the website (Claude's write_blog): its address, search title and
+//   snippet, the article in Markdown, what is worth fixing, and the .md file the website imports (AlgoInsight
+//   admin, Articles, Import .md).
+// - Social: the Instagram story picture and the WhatsApp community post, both made by the app from the
+//   details, the thumbnail and the playlist (no Claude run).
+// The Blog and Social tabs show only when the app's backend knows them (an app started before them doesn't).
 //
 // CollectionDetails edits a playlist's or course's own details (a course's landing page).
 
@@ -17,6 +24,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 
 import { ago, motionApi } from "./api";
 import { STAGE_LABEL, type Collection, type CollectionMeta, type DetailsView, type Destination, type Progress, type QuizQuestion } from "./types";
+
+/** The pages of "what gets pasted": the two platforms, then the website and the social posts. */
+type Tab = Destination | "blog" | "social";
+const TAB_LABEL: Record<Tab, string> = { youtube: "YouTube", udemy: "Udemy", blog: "Blog", social: "Social" };
 
 // ── small parts ──
 
@@ -92,14 +103,39 @@ export function detailsAsk(destination: Destination, withCollection: boolean): s
   );
 }
 
+/** The message that asks Claude for the blog post. */
+export function blogAsk(): string {
+  return "Write this video's blog post for the website with write_blog, from the video as it is now (its parts, the narration and FACTS.md), following The blog post: search first, in a person's voice, and fix everything the result reports.";
+}
+
 // the editable text: what gets pasted
-type Forms = { ytTitle: string; ytPost: string; ytTags: string; udTitle: string; udPost: string };
+type Forms = {
+  ytTitle: string;
+  ytPost: string;
+  ytTags: string;
+  udTitle: string;
+  udPost: string;
+  bgTitle: string;
+  bgSlug: string;
+  bgMetaTitle: string;
+  bgMetaDescription: string;
+  bgExcerpt: string;
+  bgTags: string;
+  bgMarkdown: string;
+};
 const formsOf = (v: DetailsView): Forms => ({
   ytTitle: v.youtube.title ?? "",
   ytPost: v.youtubeDescription,
   ytTags: (v.youtube.tags ?? []).join(", "),
   udTitle: v.udemy.lectureTitle ?? "",
   udPost: v.udemyDescription,
+  bgTitle: v.blog?.title ?? "",
+  bgSlug: v.blog?.slug ?? "",
+  bgMetaTitle: v.blog?.metaTitle ?? "",
+  bgMetaDescription: v.blog?.metaDescription ?? "",
+  bgExcerpt: v.blog?.excerpt ?? "",
+  bgTags: (v.blog?.tags ?? []).join(", "),
+  bgMarkdown: v.blog?.markdown ?? "",
 });
 
 // ── the Details modal ──
@@ -118,7 +154,7 @@ type Props = {
 export default function DetailsModal({ projectId, title, version, onAsk, onChanged, onClose }: Props) {
   const [view, setView] = useState<DetailsView | null>(null);
   const [collections, setCollections] = useState<Collection[]>([]);
-  const [tab, setTab] = useState<Destination | null>(null);
+  const [tab, setTab] = useState<Tab | null>(null);
   const [forms, setForms] = useState<Forms | null>(null);
   const [dirty, setDirty] = useState<Partial<Record<keyof Forms, boolean>>>({});
   const [place, setPlace] = useState<{ id: string; order: number; section: string } | null>(null);
@@ -210,9 +246,18 @@ export default function DetailsModal({ projectId, title, version, onAsk, onChang
       if (dirty.ytTags) youtube.tags = fromList(forms.ytTags);
       if (dirty.udTitle) udemy.lectureTitle = forms.udTitle.trim();
       if (dirty.udPost) udemy.post = forms.udPost;
+      const blog: Record<string, unknown> = {};
+      if (dirty.bgTitle) blog.title = forms.bgTitle.trim();
+      if (dirty.bgSlug) blog.slug = forms.bgSlug.trim();
+      if (dirty.bgMetaTitle) blog.metaTitle = forms.bgMetaTitle.trim();
+      if (dirty.bgMetaDescription) blog.metaDescription = forms.bgMetaDescription.trim();
+      if (dirty.bgExcerpt) blog.excerpt = forms.bgExcerpt.trim();
+      if (dirty.bgTags) blog.tags = fromList(forms.bgTags);
+      if (dirty.bgMarkdown) blog.markdown = forms.bgMarkdown;
       const details: Record<string, unknown> = {};
       if (Object.keys(youtube).length) details.youtube = youtube;
       if (Object.keys(udemy).length) details.udemy = udemy;
+      if (Object.keys(blog).length) details.blog = blog;
       await motionApi.patchProject(projectId, { details });
       await load(false);
     });
@@ -221,7 +266,8 @@ export default function DetailsModal({ projectId, title, version, onAsk, onChang
     run(async () => {
       if (!view) return;
       if (dirtyAny && !window.confirm("Claude's new details replace the changes you haven't saved. Go on?")) return;
-      const text = detailsAsk(view.destination, !!view.placement && !view.placement.collection.meta?.description);
+      // on the Blog tab Claude writes the blog post; anywhere else, the video's publishing details
+      const text = (tab ?? view.destination) === "blog" ? blogAsk() : detailsAsk(view.destination, !!view.placement && !view.placement.collection.meta?.description);
       if (onAsk) await onAsk(text);
       else await motionApi.send(projectId, { text, attachments: [] });
       setWriting(true);
@@ -263,10 +309,22 @@ export default function DetailsModal({ projectId, title, version, onAsk, onChang
     );
   }
 
-  const shownTab = tab ?? view.destination;
-  const warnings = view.warnings[shownTab];
-  const has = shownTab === "youtube" ? Object.keys(view.youtube).length > 0 : Object.keys(view.udemy).length > 0;
+  // the Blog and Social tabs need a backend that knows them; on an older one a remembered tab falls back
+  const launch = view.blog !== undefined;
+  const tabs: Tab[] = launch ? ["youtube", "udemy", "blog", "social"] : ["youtube", "udemy"];
+  const shownTab: Tab = tab && tabs.includes(tab) ? tab : view.destination;
+  const warnings = shownTab === "blog" ? view.blogWarnings ?? [] : shownTab === "social" ? [] : view.warnings[shownTab];
+  const has =
+    shownTab === "youtube"
+      ? Object.keys(view.youtube).length > 0
+      : shownTab === "udemy"
+        ? Object.keys(view.udemy).length > 0
+        : shownTab === "blog"
+          ? !!view.blog?.markdown
+          : !!view.whatsapp;
   const claudeBusy = writing || view.running;
+  // Claude writes the platform details and the blog post; the social posts are the app's own
+  const claudeLabel = shownTab === "blog" ? "the blog post" : "the details";
   const tagChars = fromList(forms.ytTags).join(",").length;
   const otherTitles = (view.youtube.titles ?? []).filter((t) => t !== forms.ytTitle);
 
@@ -409,9 +467,9 @@ export default function DetailsModal({ projectId, title, version, onAsk, onChang
           {/* what gets pasted */}
           <section className="mo-dt-section">
             <div className="mo-dt-tabs" role="tablist">
-              {(["youtube", "udemy"] as Destination[]).map((d) => (
+              {tabs.map((d) => (
                 <button key={d} type="button" role="tab" aria-selected={shownTab === d} className={shownTab === d ? "on" : ""} onClick={() => setTab(d)}>
-                  <span className={`mo-dest mo-dest-${d}`} aria-hidden="true" /> {d === "youtube" ? "YouTube" : "Udemy"}
+                  {d === "youtube" || d === "udemy" ? <span className={`mo-dest mo-dest-${d}`} aria-hidden="true" /> : null} {TAB_LABEL[d]}
                   {d === view.destination ? <span className="muted small"> (this video)</span> : null}
                 </button>
               ))}
@@ -419,11 +477,17 @@ export default function DetailsModal({ projectId, title, version, onAsk, onChang
 
             {claudeBusy ? (
               <p className="mo-closing-line small">
-                <span className="spinner" aria-hidden="true" /> {writing ? "Claude is writing the details. They show here when it's done (a minute or two)." : "Claude is working on this video."}
+                <span className="spinner" aria-hidden="true" /> {writing ? `Claude is writing ${claudeLabel}. They show here when it's done (a minute or two).` : "Claude is working on this video."}
+              </p>
+            ) : !has && shownTab === "social" ? (
+              <p className="mo-closing-line small">The story and the WhatsApp post are made from the YouTube details: write those first.</p>
+            ) : !has && shownTab === "blog" ? (
+              <p className="mo-closing-line small">
+                No blog post yet: press <b>Write with Claude</b>. It becomes the video's article on the website, and the YouTube description links to it.
               </p>
             ) : !has ? (
               <p className="mo-closing-line small">
-                No {shownTab === "youtube" ? "YouTube" : "Udemy"} details yet: press <b>Write with Claude</b>, or type them in yourself.
+                No {TAB_LABEL[shownTab]} details yet: press <b>Write with Claude</b>, or type them in yourself.
               </p>
             ) : null}
             {warnings.length && !claudeBusy ? (
@@ -464,6 +528,10 @@ export default function DetailsModal({ projectId, title, version, onAsk, onChang
                   <GrowText value={forms.ytTags} placeholder="Comma separated, the main keyword first" onChange={(v) => set("ytTags", v)} />
                 </Field>
               </>
+            ) : shownTab === "blog" ? (
+              <BlogTab view={view} forms={forms} set={set} />
+            ) : shownTab === "social" ? (
+              <SocialTab view={view} projectId={projectId} version={version} />
             ) : (
               <>
                 <Field label="Lecture title" copy={forms.udTitle} count={{ n: forms.udTitle.length, max: 80 }}>
@@ -505,18 +573,32 @@ export default function DetailsModal({ projectId, title, version, onAsk, onChang
           <span className={`small ${error ? "mo-warn-text" : "muted"}`} role="status">
             {error ?? (dirtyAny ? "Unsaved changes" : view.at ? `Saved ${ago(view.at)}` : "")}
           </span>
-          <a className="btn btn-small" href={motionApi.detailsMdUrl(projectId)} download>
-            DETAILS.md
-          </a>
-          <button
-            type="button"
-            className={`btn btn-small ${has || dirtyAny ? "" : "btn-primary"}`}
-            disabled={busy || claudeBusy}
-            onClick={() => void write()}
-            title={claudeBusy ? "Claude is working on this video" : "Claude writes the title, description, hashtags and tags from the video"}
-          >
-            {claudeBusy ? "Claude is writing..." : has ? "Rewrite with Claude" : "Write with Claude"}
-          </button>
+          {shownTab === "blog" && view.blog?.markdown ? (
+            <a className="btn btn-small" href={motionApi.blogMdUrl(projectId)} download title="The file the website imports: AlgoInsight admin, Articles, Import .md">
+              Download .md
+            </a>
+          ) : (
+            <a className="btn btn-small" href={motionApi.detailsMdUrl(projectId)} download>
+              DETAILS.md
+            </a>
+          )}
+          {shownTab !== "social" ? (
+            <button
+              type="button"
+              className={`btn btn-small ${has || dirtyAny ? "" : "btn-primary"}`}
+              disabled={busy || claudeBusy}
+              onClick={() => void write()}
+              title={
+                claudeBusy
+                  ? "Claude is working on this video"
+                  : shownTab === "blog"
+                    ? "Claude writes the article for the website from the video"
+                    : "Claude writes the title, description, hashtags and tags from the video"
+              }
+            >
+              {claudeBusy ? "Claude is writing..." : has ? "Rewrite with Claude" : "Write with Claude"}
+            </button>
+          ) : null}
           {dirtyAny ? (
             <button type="button" className="btn btn-primary btn-small" disabled={busy} onClick={() => void save()}>
               Save changes
@@ -536,6 +618,94 @@ export default function DetailsModal({ projectId, title, version, onAsk, onChang
         />
       ) : null}
     </div>
+  );
+}
+
+// ── the Blog tab: the video's companion article on the website ──
+
+type BlogTabProps = { view: DetailsView; forms: Forms; set: (k: keyof Forms, v: string) => void };
+
+/** The blog post's fields as the website takes them. Shown once Claude has written it (write_blog). */
+function BlogTab({ view, forms, set }: BlogTabProps) {
+  if (!view.blog?.markdown) return null;
+  const words = wordCount(forms.bgMarkdown.replace(/```[\s\S]*?```/g, " "));
+  return (
+    <>
+      <Field
+        label="Address"
+        copy={view.blogUrl ?? ""}
+        hint="The YouTube description links here. Download .md, then on the website: Admin, Articles, Import .md (it goes in as a draft: publish it there). Once the video's YouTube link is saved above, import the file again and the video shows above the article."
+      >
+        <div className="mo-dt-url">
+          <input type="text" value={view.blogUrl ?? ""} readOnly />
+          {view.blogUrl ? (
+            <a className="btn btn-small" href={view.blogUrl} target="_blank" rel="noopener noreferrer">
+              Open
+            </a>
+          ) : null}
+        </div>
+      </Field>
+      <Field label="Title" copy={forms.bgTitle} count={{ n: forms.bgTitle.length, max: 70 }}>
+        <input type="text" value={forms.bgTitle} maxLength={110} onChange={(e) => set("bgTitle", e.target.value)} />
+      </Field>
+      <Field label="Slug" copy={forms.bgSlug} hint="The address after /articles/. Keep it once the video is up: its description links there.">
+        <input type="text" value={forms.bgSlug} maxLength={80} onChange={(e) => set("bgSlug", e.target.value.toLowerCase().replace(/[^a-z0-9-]+/g, "-"))} />
+      </Field>
+      <Field label="Search title" copy={forms.bgMetaTitle} count={{ n: forms.bgMetaTitle.length, max: 50 }} hint='What search shows as the title; the site adds " | AlgoInsight" after it.'>
+        <input type="text" value={forms.bgMetaTitle} maxLength={80} onChange={(e) => set("bgMetaTitle", e.target.value)} />
+      </Field>
+      <Field label="Search description" copy={forms.bgMetaDescription} count={{ n: forms.bgMetaDescription.length, max: 160 }}>
+        <GrowText value={forms.bgMetaDescription} onChange={(v) => set("bgMetaDescription", v)} />
+      </Field>
+      <Field label="Excerpt" copy={forms.bgExcerpt} hint="Under the title and on the article cards.">
+        <GrowText value={forms.bgExcerpt} onChange={(v) => set("bgExcerpt", v)} />
+      </Field>
+      <Field label="Tags" copy={fromList(forms.bgTags).join(", ")}>
+        <input type="text" value={forms.bgTags} onChange={(e) => set("bgTags", e.target.value)} />
+      </Field>
+      <Field label="Article" copy={forms.bgMarkdown} count={{ n: words, max: 2000, unit: "words" }} hint="Markdown, as the website shows it. The file adds the links to the episodes either side at the foot.">
+        <GrowText value={forms.bgMarkdown} minRows={14} onChange={(v) => set("bgMarkdown", v)} />
+      </Field>
+    </>
+  );
+}
+
+// ── the Social tab: the Instagram story and the WhatsApp post, both made by the app ──
+
+function SocialTab({ view, projectId, version }: { view: DetailsView; projectId: string; version?: number }) {
+  const [failed, setFailed] = useState(false);
+  // the picture changes with the details, the thumbnail or the playlist: any project change asks again
+  const v = `${version ?? 0}-${view.at ?? 0}`;
+  useEffect(() => setFailed(false), [v]);
+  if (!view.whatsapp) return null;
+  return (
+    <>
+      <div className="mo-field mo-dt-field">
+        <div className="mo-dt-label">
+          <span className="label">Instagram story</span>
+          {view.story ? (
+            <a className="btn btn-small" href={motionApi.storyUrl(projectId, v, true)} download>
+              Download
+            </a>
+          ) : null}
+        </div>
+        {!view.story ? (
+          <p className="muted small">The story shows the thumbnail: make the thumbnail first.</p>
+        ) : failed ? (
+          <p className="mo-warn-text small">The story could not be made just now. Close Details and open it again in a moment.</p>
+        ) : (
+          <img className="mo-dt-story" src={motionApi.storyUrl(projectId, v)} alt="The Instagram story" width={270} height={480} onError={() => setFailed(true)} />
+        )}
+        <span className="muted small">1080 x 1920. In Instagram, add the Link sticker with the video's YouTube link in the free band under the web addresses.</span>
+      </div>
+      <Field
+        label="WhatsApp community post"
+        copy={view.whatsapp}
+        hint={view.status.uploadUrl ? "Paste it as it is: WhatsApp shows *bold* and _italic_, and previews the video's link." : "Save the video's YouTube link (Status, above) and the Watch line fills in."}
+      >
+        <pre className="mo-dt-pre">{view.whatsapp}</pre>
+      </Field>
+    </>
   );
 }
 

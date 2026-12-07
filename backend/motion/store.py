@@ -39,6 +39,7 @@ import shutil
 import struct
 import threading
 import time
+import urllib.parse
 import uuid
 from collections import defaultdict
 from html import escape as html_escape
@@ -47,6 +48,7 @@ from pathlib import Path
 
 from . import kitdata
 from . import publishing as pb
+from . import social
 from . import voice as vc
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
@@ -62,8 +64,11 @@ ASPECTS: dict[str, tuple[int, int]] = {
 }
 DEFAULT_ASPECT = "9:16"
 FPS = 30
-# tear and turn are the paper look's page changes: a new part tears the page away, the next page turns over
-TRANSITIONS = ("cut", "fade", "slide-up", "slide-left", "zoom", "wipe", "tear", "turn")
+# tear and turn are the paper look's page changes: a new part tears the page away, the next page turns over.
+# push, blur, through and brand are the plain look's editing transitions (runtime.ts show): push moves both
+# pages along, blur is a focus-pull dissolve, through zooms through the old page into the new one, brand
+# sweeps a panel in the kit's accent across the stage
+TRANSITIONS = ("cut", "fade", "slide-up", "slide-left", "zoom", "wipe", "tear", "turn", "push", "blur", "through", "brand")
 SCENE_KINDS = ("scene", "endscreen", "promo")
 # Where a video goes, and what that allows. A Udemy film shows no website, URL, price or platform of ours
 # (the film style guide), so the web address, the promo and the end screen are all off. It does carry the
@@ -75,6 +80,12 @@ UDEMY_CLOSING = {"logo": True, "url": False, "promo": False, "endscreen": False}
 CLOSING_KINDS = ("promo", "endscreen")  # scenes the video's settings add at the end, never Claude
 PROMO_DIR = Path(__file__).resolve().parent / "seed" / "promo"
 THEMES = ("plain", "paper")
+# The frame over a plain kit's pages (frontend/src/motion/player/frame.ts): the logo card and the web address,
+# at the top or the bottom, as compact pills in the margin or as large cards (the paper look's size) with the
+# scenes' safe area moved clear of them, and optionally a border round the page
+FRAME_POSITIONS = ("bottom", "top")
+FRAME_SIZES = ("compact", "large")
+DEFAULT_FRAME = {"position": "bottom", "size": "compact", "border": False}
 PAPER_STAGE = (1600, 900)  # the daily films' design units (16:9), exported at 1080p or 4K
 MOTION_STYLES = ("snappy", "smooth")
 MAX_SCENES = 120
@@ -87,6 +98,7 @@ MAX_ASSET_BYTES = 60 * 1024 * 1024
 MAX_SNAPSHOTS = 40
 THUMBNAIL_FILE = "thumbnail.html"
 THUMBNAIL_WORDS = 4  # a YouTube thumbnail reads at a glance: one to four very large words
+THUMBNAIL_SERIES_WORDS = 7  # a series thumbnail (one with a data-diagram): its eyebrow, topic and hook
 # A length the user set lands between 90 percent and 150 percent of it: explaining simply takes a little
 # longer.
 LENGTH_LOW, LENGTH_HIGH = 0.9, 1.5
@@ -394,6 +406,17 @@ def is_hex(value) -> bool:
     return isinstance(value, str) and bool(HEX_RE.match(value.strip()))
 
 
+def normalize_frame(data, base=None) -> dict:
+    """A kit's frame setting, every field checked: what `data` sets, the rest from `base`, then the default
+    (the logo and web address as compact pills in the bottom margin, no border: how every kit looked before)."""
+    merged = {**DEFAULT_FRAME, **(base if isinstance(base, dict) else {}), **(data if isinstance(data, dict) else {})}
+    return {
+        "position": merged["position"] if merged.get("position") in FRAME_POSITIONS else DEFAULT_FRAME["position"],
+        "size": merged["size"] if merged.get("size") in FRAME_SIZES else DEFAULT_FRAME["size"],
+        "border": bool(merged.get("border")),
+    }
+
+
 def safe_asset_name(name: str) -> str:
     """A file name that is safe on disk and in a URL: letters, digits, dot, dash, underscore."""
     base = Path(name).name
@@ -535,7 +558,10 @@ class _SceneScan(HTMLParser):
         self.stack: list[tuple[str, bool, bool]] = []  # (tag, has a data-id here or above, inside a data-badge)
         self.unlabelled: list[str] = []
         self.words = 0
-        self.badge_words = 0  # words inside a data-badge (a thumbnail's episode badge), counted apart
+        # words inside a data-badge (a thumbnail's series band, episode badge or logo) or a data-diagram (a series
+        # thumbnail's diagram, read as a picture), counted apart
+        self.badge_words = 0
+        self.diagram = False  # the thumbnail has a diagram: a series design
         self._skip = 0  # inside <style> or <script>
 
     def handle_starttag(self, tag, attrs):
@@ -550,7 +576,9 @@ class _SceneScan(HTMLParser):
         if tag == "img" and not did and not inherited:
             self.unlabelled.append("<img>")
         if tag not in ("img", "br", "hr", "input", "path", "circle", "rect", "line", "polyline", "polygon", "ellipse", "stop", "use"):
-            badge = "data-badge" in a or (self.stack[-1][2] if self.stack else False)
+            if "data-diagram" in a:
+                self.diagram = True
+            badge = "data-badge" in a or "data-diagram" in a or (self.stack[-1][2] if self.stack else False)
             self.stack.append((tag, inherited, badge))
 
     def handle_endtag(self, tag):
@@ -629,6 +657,7 @@ def check_scene(source: str, props: dict) -> list[str]:
     if "<script" not in source:
         warnings.append("No <script>: nothing animates in this scene.")
     warnings += kitdata.unknown_names(source)  # an icon or logo the explainer kit doesn't have
+    warnings += kitdata.shape_hints(source)  # a diagram component drawn as a card with an icon, which the library draws
     return warnings
 
 
@@ -644,9 +673,13 @@ def check_thumbnail(source: str, props: dict) -> list[str]:
         scan.close()
     except Exception:  # noqa: BLE001 - check_scene has already reported a markup problem
         pass
-    words = scan.words - scan.badge_words  # the episode badge (data-badge) is the series' mark, not the message
-    if words > THUMBNAIL_WORDS:
-        warnings.append(f"About {words} words on the thumbnail: keep it to 1 to {THUMBNAIL_WORDS} very large words that add to the title.")
+    # the series band, the episode badge and the logo (data-badge) are the series' mark, and a diagram's captions
+    # (data-diagram) are read as a picture: neither is the message
+    words = scan.words - scan.badge_words
+    limit = THUMBNAIL_SERIES_WORDS if scan.diagram else THUMBNAIL_WORDS
+    if words > limit:
+        what = " (the eyebrow, the topic and the hook)" if scan.diagram else ""
+        warnings.append(f"About {words} words on the thumbnail: keep it to 1 to {limit} very large words that add to the title{what}.")
     return warnings
 
 
@@ -749,7 +782,7 @@ class Store:
                 fresh["seedVersion"] = SEED_VERSION
                 write_json(folder / "kit.json", fresh)
                 continue
-            for key in ("theme", "tagline", "wordmark", "style", "background"):
+            for key in ("theme", "tagline", "wordmark", "style", "background", "frame"):
                 if not kit.get(key) and seed.get(key):
                     kit[key] = seed[key]
             kit["fonts"] = {**seed.get("fonts", {}), **(kit.get("fonts") or {})}
@@ -818,6 +851,7 @@ class Store:
         kit["motion"] = motion if motion in MOTION_STYLES else "snappy"
         kit["background"] = str(data.get("background", base.get("background", "")) or "")[:2000]
         kit["style"] = str(data.get("style", base.get("style", "")) or "")[:2000]
+        kit["frame"] = normalize_frame(data.get("frame"), base.get("frame"))
         end = {**(base.get("endCard") or {}), **(data.get("endCard") or {})}
         kit["endCard"] = {
             "enabled": bool(end.get("enabled", True)),
@@ -1210,7 +1244,7 @@ class Store:
                 d = fields["details"]
                 if not isinstance(d, dict):
                     raise StoreError("details must be an object like {youtube: {...}, udemy: {...}}")
-                p["details"] = self._merge_details(p, d.get("youtube"), d.get("udemy"), replace=False)
+                p["details"] = self._merge_details(p, d.get("youtube"), d.get("udemy"), replace=False, blog=d.get("blog"))
             if any(k in fields for k in ("destination", "closing", "brandKitId", "collection")):
                 self._apply_closing(pid, p)
                 self._check_total(pid, p)
@@ -2122,11 +2156,11 @@ class Store:
                 stage = k
         return {"stage": stage, **steps}
 
-    def _merge_details(self, p: dict, youtube, udemy, replace: bool) -> dict:
-        """Cleans the publishing details (publishing.YOUTUBE_FIELDS and UDEMY_FIELDS) and merges them into the
-        video's, field by field (replace: the platform's details become exactly these)."""
+    def _merge_details(self, p: dict, youtube, udemy, replace: bool, blog=None) -> dict:
+        """Cleans the publishing details (publishing.YOUTUBE_FIELDS, UDEMY_FIELDS and BLOG_FIELDS) and merges them
+        into the video's, field by field (replace: the platform's details become exactly these)."""
         d = dict(p.get("details") or {})
-        for key, raw, spec in (("youtube", youtube, pb.YOUTUBE_FIELDS), ("udemy", udemy, pb.UDEMY_FIELDS)):
+        for key, raw, spec in (("youtube", youtube, pb.YOUTUBE_FIELDS), ("udemy", udemy, pb.UDEMY_FIELDS), ("blog", blog, pb.BLOG_FIELDS)):
             if raw is None:
                 continue
             try:
@@ -2135,7 +2169,7 @@ class Store:
                 raise StoreError(f"{key}: {e}") from None
             d[key] = clean if replace else {**(d.get(key) or {}), **clean}
             # a new description from Claude replaces the text the user edited by hand (their "post")
-            rewritten = ("description", "hashtags") if key == "youtube" else ("lectureDescription", "objectives")
+            rewritten = {"youtube": ("description", "hashtags"), "udemy": ("lectureDescription", "objectives")}.get(key, ())
             if "post" not in clean and any(k in clean for k in rewritten):
                 d[key].pop("post", None)
             if key == "youtube" and d[key].get("titles") and d[key].get("title") not in d[key]["titles"] and not (raw or {}).get("title"):
@@ -2172,11 +2206,14 @@ class Store:
 
     def details_view(self, pid: str) -> dict:
         """Everything the upload needs, for the Details page: the YouTube and Udemy fields, the description as it
-        is pasted (with the chapters), what is still worth fixing, where the video sits and how far it has got."""
+        is pasted (with the chapters, the series lines and the website's links), what is still worth fixing, where
+        the video sits and how far it has got; and the launch beyond YouTube: the blog post (its fields, address
+        and what to fix), the WhatsApp post and whether the Instagram story can be made yet."""
         p = self.get_project(pid)
         d = p.get("details") or {}
-        yt, ud = d.get("youtube") or {}, d.get("udemy") or {}
+        yt, ud, blog = d.get("youtube") or {}, d.get("udemy") or {}, d.get("blog") or {}
         chapters = self.chapters(pid, p)
+        series = self.series_of(pid, p)
         renders = self._dir(pid) / "renders"
         exported = renders.exists() and any(".part" not in f.name and ".audio" not in f.name for f in renders.glob("*.mp4"))
         return {
@@ -2185,12 +2222,18 @@ class Store:
             "udemy": ud,
             "at": d.get("at"),
             "chapters": [{"start": c["start"], "clock": fmt_clock(c["start"]), "title": c["title"]} for c in chapters],
-            "youtubeDescription": pb.youtube_description(yt, chapters, fmt_clock) if yt else "",
+            "youtubeDescription": pb.youtube_description(yt, chapters, fmt_clock, series, self.site_links(pid, p)) if yt else "",
             "udemyDescription": pb.udemy_description(ud) if ud else "",
             "warnings": {"youtube": pb.details_warnings("youtube", yt) if yt else [], "udemy": pb.details_warnings("udemy", ud) if ud else []},
             "placement": self.placement(pid, p),
             "status": p.get("status") or {},
             "progress": self.progress(p, exported),
+            "site": pb.site_url(),
+            "blog": blog,
+            "blogUrl": pb.article_url(blog),
+            "blogWarnings": pb.blog_warnings(blog, yt.get("primaryKeyword") or "") if blog else [],
+            "whatsapp": self.whatsapp_post(pid, p) if yt else "",
+            "story": bool(yt.get("title") and p.get("thumbnail") and (self._dir(pid) / THUMBNAIL_FILE).exists()),
         }
 
     def details_markdown(self, pid: str) -> str:
@@ -2202,7 +2245,79 @@ class Store:
             where = f'{"Lecture" if c["kind"] == "udemy" else "Episode"} {place["episode"]} of {place["count"]} in the {pb.KINDS[c["kind"]]} "{c["title"]}"' + (f', section "{place["section"]}"' if place["section"] else "")
         else:
             where = f"For {destination_of(p).capitalize()}, in no playlist or course."
-        return pb.details_markdown(p["title"], where, p.get("details") or {}, self.chapters(pid, p), fmt_clock)
+        return pb.details_markdown(p["title"], where, p.get("details") or {}, self.chapters(pid, p), fmt_clock, self.series_of(pid, p), self.site_links(pid, p))
+
+    # ── the launch beyond YouTube: the blog post, the WhatsApp post and the Instagram story ──
+
+    def write_blog(self, pid: str, blog: dict, replace: bool = False) -> tuple[dict, list[str]]:
+        """Claude's blog post for the video (publishing.BLOG_FIELDS). Once the video is up, its slug stays: the
+        description on YouTube already links to it. Returns the project and what is still worth fixing."""
+        note = []
+        with self.lock(pid):
+            p = self.get_project(pid)
+            old = ((p.get("details") or {}).get("blog") or {}).get("slug")
+            p["details"] = self._merge_details(p, None, None, replace, blog=blog)
+            new = p["details"]["blog"]
+            if old and (p.get("status") or {}).get("uploadedAt") and pb.blog_slug(new) != old:
+                new["slug"] = old
+                note.append(f'the slug stays "{old}": the video is up and its description links there')
+            if not new.get("slug") and new.get("title"):
+                new["slug"] = pb.slug_of(new["title"])
+            p = self._save(pid, p)
+        d = p["details"]
+        return p, note + pb.blog_warnings(d.get("blog") or {}, (d.get("youtube") or {}).get("primaryKeyword") or "")
+
+    def site_links(self, pid: str, p: dict | None = None, source: str = "youtube", medium: str = "video") -> dict:
+        """The website's addresses where one place shares the video: {"writeup": the blog post ("" before there
+        is one), "site": the home page}, each marked with the place and the video's slug for analytics."""
+        p = p or self.get_project(pid)
+        blog = (p.get("details") or {}).get("blog") or {}
+        campaign = pb.blog_slug(blog) or slugify(p["title"])
+        url = pb.article_url(blog)
+        return {"writeup": pb.tracked(url, source, campaign, medium) if url else "", "site": pb.tracked(pb.site_url() + "/", source, campaign, medium)}
+
+    def whatsapp_post(self, pid: str, p: dict | None = None) -> str:
+        """The WhatsApp community post (social.whatsapp_post) from the YouTube details, the playlist place, the
+        video's YouTube link (once saved in Details) and the blog post."""
+        p = p or self.get_project(pid)
+        yt = (p.get("details") or {}).get("youtube") or {}
+        url = (p.get("status") or {}).get("uploadUrl") or ""
+        links = self.site_links(pid, p, "whatsapp", "social")
+        return social.whatsapp_post(yt.get("title") or p["title"], self.series_of(pid, p), yt.get("post") or yt.get("description") or "", url if pb.youtube_id(url) else "", links["writeup"])
+
+    def blog_file(self, pid: str) -> tuple[str, str]:
+        """The blog post as the website imports it: (blog-<slug>.md, its text). A 404 before there is one."""
+        p = self.get_project(pid)
+        blog = (p.get("details") or {}).get("blog") or {}
+        if not (blog.get("markdown") or "").strip():
+            raise StoreError("This video has no blog post yet: ask Claude to write it (Details, Blog).", 404)
+        return f"blog-{pb.blog_slug(blog)}.md", pb.blog_file(blog, pb.blog_nav(self.series_of(pid, p)), (p.get("status") or {}).get("uploadUrl") or "")
+
+    def story_page(self, pid: str, thumbnail_jpeg: bytes, font_base: str) -> str:
+        """The Instagram story's page (social.story_html) around the rendered thumbnail. A 404 StoreError before
+        the video has a YouTube title."""
+        p = self.get_project(pid)
+        yt = (p.get("details") or {}).get("youtube") or {}
+        if not yt.get("title"):
+            raise StoreError("The story shows the video's YouTube title: write the YouTube details first.", 404)
+        kit = self.get_kit(p.get("brandKitId"))
+        icon = None
+        if kit:
+            f = self.kit_logo_path(kit["id"], "icon") or self.kit_logo_path(kit["id"], "logo")
+            icon = social.data_uri(f.read_bytes(), f.suffix) if f else None
+        url = ((kit or {}).get("endCard") or {}).get("url") or urllib.parse.urlsplit(pb.site_url()).hostname or ""
+        host = re.sub(r"^https?://", "", url).rstrip("/")
+        return social.story_html(
+            kit=kit,
+            title=yt["title"],
+            series=self.series_of(pid, p),
+            question=social.description_parts(yt.get("post") or yt.get("description") or "")["question"],
+            duration=fmt_clock(sum(s["duration"] for s in p["scenes"])),
+            thumbnail_jpeg=thumbnail_jpeg,
+            icon_uri=icon,
+            site_host=host,
+            font_base=font_base,
+        )
 
     # ── undo snapshots ──
 
@@ -2395,6 +2510,58 @@ class Store:
         f = self._dir(pid) / THUMBNAIL_FILE
         return f.read_text(encoding="utf-8") if f.exists() else None
 
+    def series_thumbnail_episode(self, pid: str, p: dict | None = None) -> tuple[int, str, str] | None:
+        """The nearest other episode of the video's YouTube playlist that has a thumbnail, earlier ones first:
+        (episode number, title, id). None outside a playlist or when no other episode has one yet."""
+        place = self.placement(pid, p)
+        if not place or place["collection"]["kind"] != "youtube":
+            return None
+        eps = place["episodes"]
+        i = place["episode"] - 1
+        for j in [*range(i - 1, -1, -1), *range(i + 1, len(eps))]:
+            if (self._dir(eps[j]["id"]) / THUMBNAIL_FILE).exists():
+                return j + 1, eps[j]["title"], eps[j]["id"]
+        return None
+
+    def series_thumbnail(self, pid: str) -> dict | None:
+        """That episode's thumbnail, for this one to copy the series' design: {episode, title, html, props}."""
+        found = self.series_thumbnail_episode(pid)
+        if not found:
+            return None
+        ep, title, qid = found
+        q = self.get_project(qid)
+        return {"episode": ep, "title": title, "html": self.thumbnail_source(qid) or "", "props": (q.get("thumbnail") or {}).get("props") or {}}
+
+    def series_of(self, pid: str, p: dict | None = None) -> dict | None:
+        """The series lines of a YouTube description: the playlist's name, this episode's number of how many, and
+        the episodes either side by the title they go up with (their YouTube title, else the video's own name),
+        with their link once the user has marked them uploaded. None outside a YouTube playlist."""
+        place = self.placement(pid, p)
+        if not place or place["collection"]["kind"] != "youtube":
+            return None
+        eps = place["episodes"]
+        i = place["episode"] - 1
+
+        def side(j: int) -> dict | None:
+            if not 0 <= j < len(eps):
+                return None
+            try:
+                q = self.get_project(eps[j]["id"])
+            except StoreError:
+                return None
+            yt = (q.get("details") or {}).get("youtube") or {}
+            blog = (q.get("details") or {}).get("blog") or {}
+            return {
+                "episode": j + 1,
+                "title": yt.get("title") or q["title"],
+                "url": (q.get("status") or {}).get("uploadUrl") or "",
+                # its blog post, for the series links at the foot of this one's
+                "blogSlug": pb.blog_slug(blog) if (blog.get("markdown") or "").strip() else "",
+                "blogTitle": blog.get("title") or "",
+            }
+
+        return {"name": place["collection"]["title"], "episode": place["episode"], "count": place["count"], "previous": side(i - 1), "next": side(i + 1)}
+
     def thumbnail_key(self, pid: str, runtime: str = "") -> str | None:
         """A cheap stand-in for the rendered thumbnail's content hash, from project.json and kit.json alone (no
         scene files, no voice clips): the thumbnail's rev and save time (every write and undo changes them),
@@ -2476,6 +2643,7 @@ class Store:
         width, height = self.stage_size(p)
         kit = self.get_kit(p.get("brandKitId")) or {**DEFAULT_KIT, "id": None}
         brand = {k: kit.get(k) for k in ("id", "name", "palette", "extras", "fonts", "radius", "motion", "background", "endCard", "theme", "tagline", "wordmark")}
+        brand["frame"] = normalize_frame(kit.get("frame"))
         brand["wordmark"] = brand.get("wordmark") or kit.get("name")
         v = int(kit.get("updatedAt", 0))
         brand["logoUrl"] = f"/api/motion/brand-kits/{kit['id']}/logo?v={v}" if kit.get("logo") and kit.get("id") else None
@@ -2612,17 +2780,28 @@ class Store:
     @staticmethod
     def _plain_frame_note(p: dict, kit: dict | None) -> str:
         """What the frame draws in a kit that isn't paper (frontend/src/motion/player/frame.ts): the kit's logo
-        bottom-left and its web address bottom-right, each only when the kit has it and the settings show it."""
+        on the left and its web address on the right, each only when the kit has it and the settings show it,
+        at the top or the bottom (the kit's frame setting; a 9:16 video always at the top), small or large, and
+        the page border when the kit has one."""
         closing = closing_of(p)
+        frame = normalize_frame((kit or {}).get("frame"))
+        top = frame["position"] == "top" or p.get("aspect") == "9:16"
+        side = "top" if top else "bottom"
         parts = []
         if closing["logo"] and kit and (kit.get("icon") or kit.get("logo")):
-            parts.append("the logo bottom-left")
+            parts.append(f"the logo {side}-left")
         if closing["url"] and kit and (kit.get("endCard") or {}).get("url"):
-            parts.append(f'the web address {kit["endCard"]["url"]} bottom-right')
+            parts.append(f'the web address {kit["endCard"]["url"]} {side}-right')
+        border = " and a border round the page" if frame["border"] else ""
         if not parts:
-            return ""
-        where = "at the top" if p.get("aspect") == "9:16" else "in the bottom margin"
-        return f" (the frame draws {' and '.join(parts)} as small pills {where}, outside the safe area; keep source tags and captions inside the safe area)"
+            return f" (the frame draws{border}; keep everything inside the safe area)" if border else ""
+        if frame["size"] == "large":
+            how = f"as large cards across the {side} of the page; the safe area (--safe-{side}) already starts below them"
+            if not top:
+                how = f"as large cards across the {side} of the page; the safe area (--safe-{side}) already ends above them"
+        else:
+            how = "as small pills " + ("at the top" if top else "in the bottom margin") + ", outside the safe area"
+        return f" (the frame draws {' and '.join(parts)} {how}{border}; keep every word, source tag and caption inside the safe area)"
 
     def state_summary(self, pid: str) -> str:
         """The project as text, sent with every message so Claude works from what is really there."""
@@ -2727,6 +2906,9 @@ class Store:
             lines.append(f'thumbnail: written (rev {th.get("rev", 0)}), props {tprops[:300] + "...}" if len(tprops) > 300 else tprops}; write_thumbnail replaces it')
         else:
             lines.append("thumbnail: none yet (design it with write_thumbnail at the hand-off)")
+        series = self.series_thumbnail_episode(pid, p)
+        if series:
+            lines.append(f'series thumbnail: episode {series[0]} "{series[1]}" has the playlist\'s design; read_series_thumbnail gives it to copy')
         dest = destination_of(p)
         det = (p.get("details") or {}).get(dest) or {}
         if det:
@@ -2734,6 +2916,12 @@ class Store:
             lines.append(f'publishing details ({dest}): written' + (f', title "{name}"' if name else "") + "; write_details changes them (the user sees and edits them in Details)")
         else:
             lines.append(f"publishing details ({dest}): none yet (write_details at the hand-off, see Publishing details)")
+        blog = (p.get("details") or {}).get("blog") or {}
+        if (blog.get("markdown") or "").strip():
+            words = len(blog["markdown"].split())
+            lines.append(f'blog post: written ({words} words), {pb.article_url(blog)}; write_blog changes it (the user sees it in Details, Blog)')
+        elif dest == "youtube":
+            lines.append("blog post: none yet (write_blog after the details, see The blog post)")
         st = p.get("status") or {}
         if st.get("uploadedAt"):
             lines.append("status: uploaded" + (f' ({st["uploadUrl"]})' if st.get("uploadUrl") else "") + ": changes now need a new upload")
@@ -2888,10 +3076,11 @@ DEFAULT_KIT = {
     "tagline": "",
     "background": "",
     "style": "",
+    "frame": dict(DEFAULT_FRAME),
     "endCard": {"enabled": False, "headline": "", "cta": "", "url": ""},
 }
 
-SEED_VERSION = 5  # bump when the seed kits change, so older installs are upgraded (see _upgrade_seed_kits)
+SEED_VERSION = 7  # bump when the seed kits change, so older installs are upgraded (see _upgrade_seed_kits)
 
 SEED_KITS = [
     {
@@ -2930,12 +3119,16 @@ SEED_KITS = [
         "style": "The AlgoInsight daily films: paper and ink on pale blue graph paper. Use the paper components (p-card, p-sticky, p-head, p-marked, p-note, p-arrow, p-stamp, p-badge, p-window) and the fx entrances. Thick ink edges and hard offset shadows, never soft shadows or gradients. Marker behind key words, red pen for asides, one sticker-like accent at a time. Blue graph paper and cool slate greys, never cream.",
         "endCard": {"enabled": True, "headline": "Your mentor from prep to offer", "cta": "Learn it properly at", "url": "algoinsight.io"},
     },
-    # The Zema Global look, taken from the Zema walkthrough film (publisher-walkthrough.mp4, made in the Zema
-    # design system): a pale blue-grey page with a faint dot grid, heavy Inter headlines in near-black ink, a
-    # small cobalt eyebrow, white cards with a hairline edge and a soft shadow, cobalt for the brand and the
-    # main flow, amber for the one highlight (the dot on a pill, a callout's leader line), JetBrains Mono for
-    # identifiers. Colours measured from the film's frames. The scenes build it from the kit's ui-* parts
-    # (kit/ui.ts). The logo and end card are AlgoInsight's (the user's choice).
+    # The Zema Global look: the Zema walkthrough film's pages (publisher-walkthrough.mp4, made in the Zema design
+    # system) in Zema's own brand colours from zema.global: cobalt #003edd for the brand and the main flow, deep
+    # navy for product chrome, mint #84ffc4 as the highlighter (a fill with navy text on it: the sweep band, the
+    # chapter badge), indigo for a second series. On the light page the highlight colour (accent2, what scenes
+    # use for icons, borders and words that need attention) is the walkthrough film's amber, deepened to
+    # #d97706 so it reads on white (3.2:1; mint there is 1.2:1, invisible as an icon); on navy it is the mint. Zema sets its headlines in Lota Grotesque, a paid font Google doesn't serve: Plus
+    # Jakarta Sans is the nearest free match (the same geometric grotesque build), Inter the text, JetBrains
+    # Mono the identifiers. The frame (frame.ts) is the large one: the logo card top-left and the web address
+    # top-right at the paper look's size, and a border round the page. The scenes build the pages from the
+    # kit's ui-* parts and moves (kit/ui.ts). The logo and end card are AlgoInsight's (the user's choice).
     {
         "id": "zema-global",
         "name": "Zema Global",
@@ -2945,17 +3138,19 @@ SEED_KITS = [
         "wordmark": "AlgoInsight",
         "_logoSeed": "algoinsight-logo.png",
         "_iconSeed": "algoinsight-icon.png",
-        "palette": {"bg": "#eef0f6", "surface": "#ffffff", "ink": "#0c0f18", "muted": "#555b66", "accent": "#1e3fd2", "accent2": "#f59e0b"},
+        "palette": {"bg": "#f3f6fb", "surface": "#ffffff", "ink": "#0a1633", "muted": "#56627c", "accent": "#003edd", "accent2": "#d97706"},
         "extras": {
-            "navy": "#1c3596", "tint": "#dcdef6", "border": "#e2e5ee", "dot": "#d6d9e1",
-            "good": "#16a34a", "warn": "#b45309", "bad": "#dc2626", "info": "#2563eb",
-            "lavender": "#b2bbff", "aquamarine": "#82fec3",
+            "navy": "#103a8f", "navy-deep": "#0c2e70", "indigo": "#2f28d7", "mint": "#84ffc4",
+            "tint": "#e8eefd", "border": "#dde3ee", "dot": "#d2d9e6", "lead": "#003edd", "marker": "#84ffc4",
+            "on-accent": "#ffffff", "hl-ink": "#0a1633",
+            "good": "#0e9f6e", "warn": "#c27803", "bad": "#e02424", "info": "#1c64f2",
         },
-        "fonts": {"display": "Inter", "body": "Inter", "mono": "JetBrains Mono"},
-        "radius": 12,
+        "fonts": {"display": "Plus Jakarta Sans", "body": "Inter", "mono": "JetBrains Mono"},
+        "radius": 16,
         "motion": "smooth",
-        "background": "radial-gradient(circle, #d6d9e1 1.7px, transparent 2px) 0 0 / 36px 36px",
-        "style": "The Zema Global product walkthrough film. Every page is one of: (1) a title card: ui-eyebrow, ui-title, ui-sub, ui-meta on the left, a product screen (ui-app) on the right running off the edge; (2) a concept diagram: a ui-title sm headline top left, ui-card boxes on a d-grid with ui-mono names, ui-spark lines and ui-lines rows (ui-card top for the list that matters, ui-file for an output file), straight cobalt fx.link arrows, a muted ui-sub caption under each column; (3) a chapter card for each part: ui-chapter (the amber badge, Chapter n, a title revealed with fx.words, a sub); (4) product demo pages: one ui-app screen drawn in HTML (navy top bar and sidebar, ui-crumbs, ui-h, ui-tabs, ui-kpis, ui-table, ui-btn, ui-input, ui-modal over a ui-backdrop, ui-toast, ui-steps), read through the camera: fx.focus on the part being explained, fx.spotlight to grey the rest, fx.callout to name it in a few words, fx.cursor to move and click, fx.type into an input, fx.press on a button; (5) a closing card like the title card with a row of ui-pill features. The page is pale blue-grey with a faint dot grid (it comes with the kit); add no gradients, glows or textures. Cobalt var(--accent) is the brand colour; amber var(--accent2) is the one highlight (pill dots, callout leaders, the chapter badge). Motion is quiet and smooth: fades, short rises, slides, slow camera zooms; scenes change with fade; no pops, bounce, stamps or tears. Never the paper look's parts. Tone: professional, direct, neutral.",
+        "frame": {"position": "top", "size": "large", "border": True},
+        "background": "radial-gradient(circle, #d2d9e6 1.6px, transparent 2px) 0 0 / 36px 36px, radial-gradient(1500px 900px at 50% -12%, rgba(0, 62, 221, 0.07), transparent 70%)",
+        "style": "The Zema Global walkthrough look: a cool white page with a faint dot grid, cobalt for the brand, amber for what needs attention, mint as the highlighter, navy for product chrome; Plus Jakarta Sans headlines, Inter text, JetBrains Mono for identifiers. The frame (logo card top-left, web address top-right, a border round the page) comes with the kit: keep everything inside the safe area. Every page is one of: (1) a title card: ui-eyebrow, ui-title, ui-sub, ui-meta on the left, a product screen (ui-app) on the right running off the edge; (2) a concept diagram: a ui-title sm headline, its components as library shapes on a d-grid (data-shape, found with find_icons; a ui-card only for a part with no shape), straight cobalt fx.link arrows, ui-stat numbers, a ui-list of steps, a muted ui-sub caption per column; (3) a chapter card per part: ui-chapter (the mint badge, Chapter n, the title by fx.words), entered with the brand transition; (4) product demo pages: one ui-app screen read through fx.focus, fx.spotlight, fx.callout, fx.cursor, fx.type and fx.press; (5) a closing card with a row of ui-pill features. Mark the key phrase with fx.sweep or fx.underline, bring a card in with fx.reveal or fx.blurIn, name a person or a source with fx.lowerThird, catch the eye once with fx.shine. Cobalt var(--accent) is the brand colour; amber var(--accent2) is the one highlight (pill dots, an icon or border that needs attention, a warning); mint var(--c-marker) is only ever a fill (the sweep band, the chapter badge) with var(--c-hl-ink) text on it, never text or thin lines on the light page. Motion is quiet and smooth: fades, short rises, reveals, slow camera zooms; scenes change with fade, push for the next step of the same idea, blur for a jump in time, brand for a new chapter; no pops, bounce, stamps or tears. Add no gradients, glows or textures of your own. Never the paper look's parts. Tone: professional, direct, neutral.",
         "endCard": {"enabled": True, "headline": "Your mentor from prep to offer", "cta": "Learn it properly at", "url": "algoinsight.io"},
     },
     {
@@ -2967,17 +3162,19 @@ SEED_KITS = [
         "wordmark": "AlgoInsight",
         "_logoSeed": "algoinsight-logo-white.png",
         "_iconSeed": "algoinsight-icon.png",
-        "palette": {"bg": "#0f182b", "surface": "#162037", "ink": "#e4e8ef", "muted": "#92a3bb", "accent": "#668beb", "accent2": "#f5b13d"},
+        "palette": {"bg": "#0a2259", "surface": "#10306f", "ink": "#f4f7ff", "muted": "#a9b8dc", "accent": "#4d7cff", "accent2": "#84ffc4"},
         "extras": {
-            "navy": "#103a8f", "tint": "#1d2a4a", "border": "#2c3a55", "dot": "#24304a",
-            "good": "#4bce97", "warn": "#e2b203", "bad": "#f87168", "info": "#85b8ff",
-            "lavender": "#949dfe", "aquamarine": "#2da37a",
+            "navy": "#0c2e70", "navy-deep": "#081a45", "indigo": "#8f8bff", "mint": "#84ffc4",
+            "tint": "#143577", "border": "#24468a", "dot": "#1b3c7c", "lead": "#84ffc4", "marker": "#84ffc4",
+            "on-accent": "#ffffff", "hl-ink": "#0a2259",
+            "good": "#4ade80", "warn": "#fbbf24", "bad": "#f87171", "info": "#7aa7ff",
         },
-        "fonts": {"display": "Inter", "body": "Inter", "mono": "JetBrains Mono"},
-        "radius": 12,
+        "fonts": {"display": "Plus Jakarta Sans", "body": "Inter", "mono": "JetBrains Mono"},
+        "radius": 16,
         "motion": "smooth",
-        "background": "radial-gradient(circle, #24304a 1.7px, transparent 2px) 0 0 / 36px 36px",
-        "style": "The Zema Global product walkthrough film in its dark mode: the same pages (a title card with a product screen, concept diagrams of ui-card boxes on a d-grid with straight fx.link arrows, ui-chapter cards with fx.words, product demo pages of one ui-app screen read through fx.focus, fx.spotlight, fx.callout, fx.cursor, fx.type and fx.press, a closing card with ui-pill features) on a deep navy page with a faint dot grid; add no gradients, glows or textures. Cobalt var(--accent) is the brand colour; amber var(--accent2) the one highlight. Motion is quiet and smooth: fades, short rises, slides, slow camera zooms; scenes change with fade; no pops, bounce, stamps or tears. Never the paper look's parts. Tone: professional, direct, neutral.",
+        "frame": {"position": "top", "size": "large", "border": True},
+        "background": "radial-gradient(circle, #1b3c7c 1.6px, transparent 2px) 0 0 / 36px 36px, radial-gradient(1500px 900px at 50% -12%, rgba(77, 124, 255, 0.22), transparent 70%)",
+        "style": "The Zema Global walkthrough look on Zema's deep navy: a navy page with a faint dot grid, cobalt for the brand, mint for the highlight; Plus Jakarta Sans headlines, Inter text, JetBrains Mono for identifiers. The frame (logo card top-left, web address top-right, a border round the page) comes with the kit: keep everything inside the safe area. The same pages as the light kit: a title card with a product screen (ui-app, a light screen on the navy page), concept diagrams of library shapes on a d-grid (data-shape, found with find_icons; a ui-card only for a part with no shape) with straight fx.link arrows, ui-stat numbers and ui-list steps, ui-chapter cards (the mint badge, the title by fx.words) entered with the brand transition, product demo pages of one ui-app screen read through fx.focus, fx.spotlight, fx.callout, fx.cursor, fx.type and fx.press, and a closing card with ui-pill features. Mark the key phrase with fx.sweep or fx.underline, bring a card in with fx.reveal or fx.blurIn, name a person or a source with fx.lowerThird, catch the eye once with fx.shine. Cobalt var(--accent) is the brand colour; mint var(--accent2) is the highlight and on navy may also be a thin line (callout leaders) or a short word, with var(--c-hl-ink) text on a mint fill. Motion is quiet and smooth: fades, short rises, reveals, slow camera zooms; scenes change with fade, push for the next step of the same idea, blur for a jump in time, brand for a new chapter; no pops, bounce, stamps or tears. Add no gradients, glows or textures of your own. Never the paper look's parts. Tone: professional, direct, neutral.",
         "endCard": {"enabled": True, "headline": "Your mentor from prep to offer", "cta": "Learn it properly at", "url": "algoinsight.io"},
     },
 ]

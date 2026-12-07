@@ -49,7 +49,7 @@ from . import broll as bl
 from . import render as rd
 from . import publishing as pb
 from .hub import Hub
-from .jobs import Exports, VoiceJobs, narration_track, thumbnail_image
+from .jobs import Exports, VoiceJobs, narration_track, story_image, thumbnail_image
 from .store import ASPECTS, MAX_VIDEO_BYTES, TONES, TRANSITIONS, VIDEO_EXT, Store, StoreError, fmt_clock, slugify, tone_of
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -566,6 +566,22 @@ def install(app: FastAPI, dist_dir: Path, find_ffmpeg, references=None) -> None:
             return FileResponse(f, media_type="image/jpeg", filename=f'{slugify(store.get_project(pid)["title"])}-thumbnail.jpg', headers={"Cache-Control": cache})
         return FileResponse(f, media_type="image/jpeg", headers={"Cache-Control": cache})
 
+    # ── the launch beyond YouTube: the blog post's file and the Instagram story ──
+
+    @r.get("/projects/{pid}/blog.md")
+    def blog_md(pid: str) -> Response:
+        # the file AlgoInsight imports (admin, Articles, Import .md; or content/all-articles for the seeder)
+        name, text = store.blog_file(pid)
+        return Response(text, media_type="text/markdown; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-cache"})
+
+    @r.get("/projects/{pid}/story.jpg")
+    def story_jpg(pid: str, download: int = 0) -> FileResponse:
+        # rendered on first request after each change (the thumbnail, title, series place or kit), then cached
+        f = story_image(store, renderer, pid)
+        if download:
+            return FileResponse(f, media_type="image/jpeg", filename=f'{slugify(store.get_project(pid)["title"])}-instagram-story.jpg', headers={"Cache-Control": "no-cache"})
+        return FileResponse(f, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
     @r.get("/projects/{pid}/thumbnail")
     def thumbnail_get(pid: str) -> dict:
         return store.thumbnail_view(pid, rd.RUNTIME_VERSION)
@@ -583,14 +599,22 @@ def install(app: FastAPI, dist_dir: Path, find_ffmpeg, references=None) -> None:
     @r.get("/projects/{pid}/publish-kit.zip")
     def publish_kit(pid: str) -> Response:
         """The thumbnail, the captions (SRT and VTT), the chapters (for the description), DETAILS.md (every
-        YouTube and Udemy field) and YOUTUBE.md, in one zip named after the video. What doesn't exist yet (no
-        thumbnail, no narration, no details) is left out."""
+        YouTube and Udemy field) and YOUTUBE.md, the blog post's file, the Instagram story and the WhatsApp post,
+        in one zip named after the video. What doesn't exist yet (no thumbnail, no narration, no details, no blog
+        post) is left out."""
         p = store.get_project(pid)
         slug = slugify(p["title"])
         files: list[tuple[str, bytes]] = []
         if p.get("thumbnail"):
             f, _ = thumbnail_image(store, renderer, pid)
             files.append((f"{slug}-thumbnail.jpg", f.read_bytes()))
+            if ((p.get("details") or {}).get("youtube") or {}).get("title"):
+                files.append((f"{slug}-instagram-story.jpg", story_image(store, renderer, pid).read_bytes()))
+        if ((p.get("details") or {}).get("blog") or {}).get("markdown"):
+            name, text = store.blog_file(pid)
+            files.append((name, text.encode("utf-8")))
+        if (p.get("details") or {}).get("youtube"):
+            files.append((f"{slug}-whatsapp.txt", (store.whatsapp_post(pid) + "\n").encode("utf-8")))
         if any((s.get("narration") or "").strip() for s in p["scenes"]):
             files.append((f"{slug}.srt", store.captions(pid, "srt").encode("utf-8")))
             files.append((f"{slug}.vtt", store.captions(pid, "vtt").encode("utf-8")))

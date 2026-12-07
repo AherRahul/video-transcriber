@@ -14,14 +14,17 @@
 // What it does, before anything is drawn or measured (it runs after the icons and before the sketch look, so a
 // sketch box is drawn at its final size):
 //   - every box gets the same width and height (the widest and tallest one's), so a row reads as one row;
-//     data-size="content" keeps each box's own size;
+//     data-size="content" keeps each box's own size. A library shape (an x-draw with data-shape) is the
+//     exception: it is sized as a shape first (excalidraw.ts sizeShapeHost: its label the size every shape's
+//     label is) and keeps that size, since stretched to a card's box it would shrink to fit inside it;
 //   - each box is centred in its cell, so boxes in a row share one centre line and boxes in a column share
 //     one: fx.link between neighbours is a straight line, never squeezed round a corner;
 //   - without a height, the grid takes its rows' height with data-gap-y between them (96 px by default);
 //   - when the cells leave less than ARROW_ROOM between two boxes (too little for an arrow and its head) it
 //     reports it, with the numbers, so the grid is widened or the labels shortened before anyone sees it.
 
-import type { KitModule } from "./types";
+import { sizeShapeHost } from "./excalidraw";
+import type { KitCtx, KitModule } from "./types";
 
 /** px an arrow needs between two boxes to read as an arrow (its line and its head) */
 const ARROW_ROOM = 72;
@@ -44,7 +47,7 @@ function cellsOf(grid: HTMLElement, errors: string[], gid: string): Cell[] {
   return out;
 }
 
-export function layoutGrid(grid: HTMLElement, errors: string[]): void {
+export function layoutGrid(grid: HTMLElement, errors: string[], ctx?: KitCtx): void {
   const gid = grid.getAttribute("data-id") || "grid";
   const cells = cellsOf(grid, errors, gid);
   if (!cells.length) return;
@@ -59,13 +62,18 @@ export function layoutGrid(grid: HTMLElement, errors: string[]): void {
     el.style.left = "0px";
     el.style.top = "0px";
   }
+  // a library shape is sized as a shape and keeps its size; the other boxes are made one size
+  const own = cells.map(({ el }) => !!ctx && sizeShapeHost(el, ctx));
   const sizes = cells.map(({ el }) => ({ w: el.offsetWidth, h: el.offsetHeight }));
   const same = (grid.dataset.size || "same") !== "content";
-  const singles = cells.map((c, i) => (c.span === 1 ? sizes[i].w : 0));
+  const singles = cells.map((c, i) => (c.span === 1 && !own[i] ? sizes[i].w : 0));
   const boxW = Math.max(...singles, 1);
-  const boxH = Math.max(...sizes.map((s) => s.h), 1);
+  const boxH = Math.max(...sizes.map((s, i) => (own[i] ? 0 : s.h)), 1);
+  // the room every cell needs, shapes included: for the grid's own size and the arrows' room
+  const roomW = Math.max(boxW, ...cells.map((c, i) => (c.span === 1 ? sizes[i].w : 0)));
+  const roomH = Math.max(boxH, ...sizes.map((s) => s.h));
 
-  const width = grid.clientWidth || cols * (boxW + ARROW_ROOM * 1.5);
+  const width = grid.clientWidth || cols * (roomW + ARROW_ROOM * 1.5);
   const cellW = width / cols;
   const gapY = Math.max(0, Number(grid.dataset.gapY) || GAP_Y);
   // a height this grid gave itself on an earlier pass (a scene can be built more than once) is not the scene's
@@ -74,20 +82,20 @@ export function layoutGrid(grid: HTMLElement, errors: string[]): void {
   let height = grid.clientHeight;
   if (!(height > 0)) {
     // boxes are centred in equal cells, so the gap between two rows is a cell's height less a box's
-    height = rows * (boxH + gapY);
+    height = rows * (roomH + gapY);
     grid.style.height = `${Math.round(height)}px`;
     auto.__gridAutoHeight = true;
   }
   const cellH = height / rows;
 
-  if (cols > 1 && cellW - boxW < ARROW_ROOM) {
+  if (cols > 1 && cellW - roomW < ARROW_ROOM) {
     errors.push(
-      `d-grid ${gid}: ${cols} columns of ${Math.round(cellW)} px leave ${Math.max(0, Math.round(cellW - boxW))} px between ${Math.round(boxW)} px boxes, too little for an arrow (needs ${ARROW_ROOM}): widen the grid to ${Math.ceil(cols * (boxW + ARROW_ROOM))} px, use fewer columns or shorter labels`,
+      `d-grid ${gid}: ${cols} columns of ${Math.round(cellW)} px leave ${Math.max(0, Math.round(cellW - roomW))} px between ${Math.round(roomW)} px boxes, too little for an arrow (needs ${ARROW_ROOM}): widen the grid to ${Math.ceil(cols * (roomW + ARROW_ROOM))} px, use fewer columns or shorter labels`,
     );
   }
-  if (rows > 1 && cellH - boxH < ARROW_ROOM) {
+  if (rows > 1 && cellH - roomH < ARROW_ROOM) {
     errors.push(
-      `d-grid ${gid}: ${rows} rows of ${Math.round(cellH)} px leave ${Math.max(0, Math.round(cellH - boxH))} px between ${Math.round(boxH)} px boxes, too little for an arrow (needs ${ARROW_ROOM}): make the grid ${Math.ceil(rows * (boxH + ARROW_ROOM))} px tall or leave out its height`,
+      `d-grid ${gid}: ${rows} rows of ${Math.round(cellH)} px leave ${Math.max(0, Math.round(cellH - roomH))} px between ${Math.round(roomH)} px boxes, too little for an arrow (needs ${ARROW_ROOM}): make the grid ${Math.ceil(rows * (roomH + ARROW_ROOM))} px tall or leave out its height`,
     );
   }
   const taken = new Map<string, string>();
@@ -99,9 +107,10 @@ export function layoutGrid(grid: HTMLElement, errors: string[]): void {
       if (other) errors.push(`d-grid ${gid}: ${id} and ${other} are both in row ${c.row}, column ${c.col + k}`);
       else taken.set(key, id);
     }
-    const w = same ? (c.span === 1 ? boxW : boxW + (c.span - 1) * cellW) : sizes[i].w;
-    const h = same ? boxH : sizes[i].h;
-    if (same) {
+    const keep = own[i] || !same;
+    const w = keep ? sizes[i].w : c.span === 1 ? boxW : boxW + (c.span - 1) * cellW;
+    const h = keep ? sizes[i].h : boxH;
+    if (!keep) {
       c.el.style.width = `${Math.round(w)}px`;
       c.el.style.height = `${Math.round(h)}px`;
       c.el.style.boxSizing = "border-box";
@@ -117,6 +126,6 @@ export const grid: KitModule = {
   name: "grid",
   css: `.d-grid { box-sizing: border-box; }`,
   prepare(ctx) {
-    for (const g of Array.from(ctx.cam.querySelectorAll<HTMLElement>(".d-grid"))) layoutGrid(g, ctx.errors);
+    for (const g of Array.from(ctx.cam.querySelectorAll<HTMLElement>(".d-grid"))) layoutGrid(g, ctx.errors, ctx);
   },
 };

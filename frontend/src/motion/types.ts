@@ -4,6 +4,10 @@ export type Palette = { bg: string; surface: string; ink: string; muted: string;
 
 export type EndCard = { enabled: boolean; headline: string; cta: string; url: string };
 
+/** The frame over a plain kit's pages (player/frame.ts): the logo and web address at the top or the bottom,
+ * as compact pills or large cards, and a border round the page. Mirrors store.normalize_frame. */
+export type KitFrame = { position: "bottom" | "top"; size: "compact" | "large"; border: boolean };
+
 export type BrandKit = {
   id: string;
   name: string;
@@ -19,6 +23,7 @@ export type BrandKit = {
   motion: "snappy" | "smooth";
   background: string;
   style: string;
+  frame?: KitFrame;
   endCard: EndCard;
   logo?: string | null;
   updatedAt?: number;
@@ -79,7 +84,7 @@ export type BundleScene = {
   source: string | null;
 };
 
-export type Transition = "cut" | "fade" | "slide-up" | "slide-left" | "zoom" | "wipe" | "tear" | "turn";
+export type Transition = "cut" | "fade" | "slide-up" | "slide-left" | "zoom" | "wipe" | "tear" | "turn" | "push" | "blur" | "through" | "brand";
 
 export type Bundle = {
   projectId: string;
@@ -237,6 +242,30 @@ export type DetailsView = {
   progress: Progress;
   /** Claude is working on this video (Write with Claude waits for its turn to end) */
   running?: boolean;
+  // The launch beyond YouTube. Absent from an app started before these existed: the Blog and Social tabs
+  // then stay hidden until it restarts.
+  /** the website the links point at, like https://algoinsight.io */
+  site?: string;
+  blog?: BlogDetails;
+  /** the blog post's address ("" until it has a text) */
+  blogUrl?: string;
+  blogWarnings?: string[];
+  /** the WhatsApp community post, ready to paste ("" before the YouTube details) */
+  whatsapp?: string;
+  /** whether the Instagram story can be made (it needs the thumbnail and the YouTube title) */
+  story?: boolean;
+};
+
+/** A YouTube video's companion article on the website (backend publishing.BLOG_FIELDS). */
+export type BlogDetails = {
+  title?: string;
+  slug?: string;
+  metaTitle?: string;
+  metaDescription?: string;
+  excerpt?: string;
+  category?: string;
+  tags?: string[];
+  markdown?: string;
 };
 
 export const STAGE_LABEL: Record<Progress["stage"], string> = {

@@ -460,9 +460,39 @@ you edit any field, and each has a **Copy** button:
 
 - **YouTube**: 3 to 5 title options (45 to 70 characters, the search phrase first) and the one picked; the
   **description as pasted**, assembled from the hook (the first 150 characters, all that search shows), two
-  short paragraphs, 3 to 6 key points, the chapters (from the parts), real links, a call to action pointing
-  to the next episode, and 2 or 3 hashtags; 8 to 15 tags (under 500 characters); a pinned comment that asks
-  viewers a question; what the end screen points to; the main keyword; who it is for.
+  short paragraphs, 3 to 6 key points, one question for the comments ("Your turn: ..."), the chapters (from
+  the parts), the series lines, real links and the hashtags; 10 to 15 tags (under 500 characters); the main
+  keyword. The **series lines** are the app's, not Claude's: for a video in a YouTube playlist, under the
+  chapters, "This is episode 2 of <playlist>.", the previous and the next episode by the title they went up
+  with and their YouTube link once you mark them uploaded (or a nudge to subscribe after the latest one).
+  They come from the playlist, so they stay right when episodes move; any "Previous:" or "Next:" line Claude
+  wrote gives way to them. Two more lines are the app's too: **Read the full write-up** with the blog post's
+  link, under the first paragraph (where the collapsed description still shows it), once the video has a
+  blog post; and the website's address ("Practise system design, DSA and AI mock interviews on AlgoInsight")
+  at the end, before the hashtags. Both links carry `utm_source=youtube`, `utm_medium=video` and the post's
+  slug as `utm_campaign`, so analytics shows which video sent each visit; any line of Claude's that names
+  the website gives way to them.
+- **Blog**: the video's written companion on the website, at `<site>/articles/<slug>` (Claude writes it
+  with `write_blog`, after the details; press **Write with Claude** on the Blog tab). It is built for
+  search and for a reader: a 50 to 70 character title with the main keyword, a keyword-led slug, a search
+  title of at most 50 characters (the site adds " | AlgoInsight") and a 120 to 160 character search
+  description, an excerpt, a category and tags, and 1,400 to 2,000 words of Markdown: a section per part,
+  a Mermaid diagram, a comparison table, a callout or two, key takeaways, an FAQ and 3 to 5 links to the
+  website's own pages. The tab says what is still worth fixing (length, headings, the keyword in the first
+  100 words, em dashes, words that read machine-written). **Download .md** gives `blog-<slug>.md` in the
+  website's own format (AlgoInsight's `content/all-articles`), with the episodes either side linked to
+  their posts at the foot: on AlgoInsight, **Admin, Articles, Import .md** brings it in as a draft (an
+  address it already has is updated from the file and keeps its status), and you publish it there. Once
+  the video's YouTube link is saved here, download and import it again: the video is then embedded above
+  the article and its thumbnail becomes the share picture. Once the video is up, Claude keeps the slug, as
+  the description on YouTube already links to it.
+- **Social**: made by the app from the details, the thumbnail and the playlist, with no Claude run. The
+  **Instagram story** (1080 x 1920): the kit's logo, NEW VIDEO with the series and episode, the title, the
+  thumbnail as a playable card with the video's length, the "Your turn" question and a Watch it on YouTube
+  button, everything below Instagram's top bar, with a free band under the web addresses for the story's
+  Link sticker. The **WhatsApp community post**: the title, the series and episode, the hook, what the
+  video covers, the video's YouTube link (first, so WhatsApp previews it; it fills in once the link is
+  saved), the blog post's link (`utm_source=whatsapp`) and the question, in WhatsApp's own formatting.
 - **Udemy**: the lecture title (80 characters), the lecture description with what the learner will be able
   to do (2 to 4 objectives that start with a verb you can check), key terms, resources, a 2 or 3 question
   quiz (four options, the right one marked, and why), and whether it suits the free preview. Nothing about
@@ -474,8 +504,9 @@ you edit any field, and each has a **Copy** button:
 
 Details also shows the video's **status** (script, scenes, voice, export, downloaded, uploaded) with the
 **Downloaded** tick (set by itself when the MP4 is downloaded from the page) and **Uploaded** with the
-video's link. **DETAILS.md** downloads every field in one file, and the publishing kit zip includes it. A
-video from before Details shows its old YOUTUBE.md there.
+video's link. **DETAILS.md** downloads every field in one file, and the publishing kit zip includes it,
+with the blog post's file, the Instagram story and the WhatsApp post. A video from before Details shows its
+old YOUTUBE.md there.
 
 ### The paper look
 
@@ -511,6 +542,15 @@ stage, 3 to 5 very large words, one marker stroke, one focal element, high contr
 left clear for YouTube's time stamp, no frame chrome and no real people. It is rendered at 1280 x 720
 (JPEG) the first time it is asked for after each change and kept in `renders\thumbnail-<hash>.jpg`; undo
 covers it like the scenes. You can also edit its code and props yourself.
+
+A video in a YouTube playlist wears the **series design**, the same on every episode: the series name and
+episode number in a band on top, the topic in huge type, the system's own diagram on a white board (library
+shapes on a grid, servers as white boxes with a kit icon for their job, arrows straight and clear of every
+shape and caption), one hook sticker from the video, and the kit's icon, name and web address at the foot
+(`{{brand.icon}}`, `{{brand.wordmark}}`, `{{brand.endCard.url}}`). The project state names the nearest
+episode that already has one, and `read_series_thumbnail` hands Claude its file to copy, changing only the
+episode number, the topic, the diagram and the hook. The band and logo (`data-badge`) and the diagram
+(`data-diagram`) don't count toward the words: a series thumbnail keeps its eyebrow, topic and hook to 7.
 
 **The AlgoInsight promo** (YouTube only, a tick in the video's settings): four narrated paper scenes of
 about a minute, before the end screen: the road from the first lesson to the first offer, nearly 700
@@ -553,6 +593,27 @@ never page templates: Claude still lays out each page for its own content.
   arrows, freehand, text, images, frames). `fx.drawIn` draws it in element by element, and `fx.drawPart`
   draws one part, picked by its words or its id, on the cue that names it. Claude reads what is in a
   drawing with `read_drawing`.
+- **Excalidraw library shapes.** 116 ready-drawn shapes from public Excalidraw libraries (MIT): system
+  design pieces (relational, document, columnar and graph DBs, cache, load balancer, message queue, object
+  and cold storage, CDN, DNS, auth, servers, web and mobile apps), ready-made blocks (a database with
+  replicas, an API gateway, a search service), C4 boxes, flowchart and BPMN symbols, and IT icons.
+  The libraries were drawn by hand, so the build makes their geometry exact: lines levelled, near-circles made
+  round, edges snapped into line, words centred on what they belong to, captions kept clear of the drawing,
+  unreadable micro-text dropped; the flowchart symbols are drawn again as exact figures on one grid.
+  `<div class="x-draw" data-shape="relational-db" data-label="Orders DB">` draws one. With a plain kit (the
+  Zema kits) it is redrawn in the kit's own look: clean single lines, flat fills, rounded boxes, the kit's
+  headline font, and every colour mapped by its role onto the kit's tokens (lines in its navy, coloured lines
+  in its accent, white fills in its surface, light and hatched fills in its tint, saturated fills in its
+  accent with white words), so the navy kit gets them in its own colours; on the paper look they keep
+  Excalidraw's hand-drawn look (`data-look="sketch"` or `"brand"` picks one). `data-label` changes its label and `data-texts="a|b|c"` each of its words, which wrap inside the
+  shape; `data-ink="#ffffff"` redraws its dark lines for a dark page. `fx.drawIn` draws it in as one picture
+  (1 to 2.4 s). Claude's `find_icons` finds them by meaning and lists each one's words, and a scene that names
+  a shape the library doesn't have is told so. They are the default for a diagram's components: the prompt
+  and the Zema kits' style notes say so, and a scene whose d-grid draws a component the library has (a phone,
+  a server, a cache, a database...) as a card with an icon is told which shape to use. In a d-grid a shape
+  keeps its own size (its label at the size every shape's label is; a width from the scene is the most it
+  takes), while cards beside it are made one size. The Film Studio's Add panel in AlgoInsight lists the same
+  shapes.
 - **Coding visuals.** Each builds in a box the scene places, clean ink by default or sketched (`sketch: true`):
   - `fx.array`: pointers like i, j, lo and hi, marks, ranges, swaps and a sliding window;
   - `fx.list`, `fx.stack`, `fx.queue` and `fx.hashmap` (buckets with chaining);
@@ -582,8 +643,10 @@ never page templates: Claude still lays out each page for its own content.
   - `p-say` is a speech bubble.
   - The same person keeps the same role in every video.
 
-The kit's files are in `frontend\public\assets\motion\kit` (icons, logos, fonts, cast), each folder with its
-SOURCES.md. `frontend\scripts\build-kit-icons.mjs` rebuilds the icons and logos (its header says how).
+The kit's files are in `frontend\public\assets\motion\kit` (icons, logos, fonts, cast, shapes), each folder
+with its SOURCES.md. `frontend\scripts\build-kit-icons.mjs` rebuilds the icons and logos, and
+`frontend\scripts\build-kit-shapes.mjs` the shape library from a pinned commit of the Excalidraw libraries
+(their headers say how).
 
 ### B-roll
 
@@ -616,22 +679,41 @@ as a real demo, a measurement or our own data.
 
 A brand kit holds the colours by role, the fonts (Google Fonts or system fonts; Motion keeps a copy of each
 Google font in `motion-data\fonts` so every frame uses the real font), radius, motion, logo, icon, wordmark,
-tagline, end card, style notes and the theme (*plain* or *paper*). Four kits come ready:
+tagline, end card, style notes, the theme (*plain* or *paper*) and, for a plain kit, the **frame**: where the
+logo and web address sit over every page (bottom or top; a 9:16 video always has them at the top), how big
+(small pills in the margin, or large cards at the paper look's size, with the scenes' safe area moved clear of
+them) and whether the page has a border (a hairline in the accent, inset from the edge, with a tinted mat
+outside it). Set it under **Brand kits** (*Logo and web address*, *Page border*). A kit with the large frame
+also gets an end screen in its own look (`kitEndScreen.ts`): the logo card, Thanks for watching with the
+highlighter swept behind the last word, Watch next and More from the series cards for YouTube's video elements,
+Like, Share and Subscribe (in the accent), the subscribe spot with a ring drawn round it, and the web address in
+the frame's globe card, inside the page border; other plain kits keep the dark end screen. Four kits come ready:
 
 - **AlgoInsight** (navy with the indigo-to-purple gradient) and **AlgoInsight Paper** (the daily-film look).
-- **Zema Global** and **Zema Global Navy** (its dark mode), the look of the Zema product walkthrough film:
-  a pale page with a faint dot grid, heavy Inter headlines, white cards with soft shadows, cobalt for the
-  brand and amber for the one highlight, JetBrains Mono for identifiers, quiet motion with no bounce, and the
-  AlgoInsight logo. Scenes in these kits are built like that film from the product walkthrough parts in
-  `kit/ui.ts` (they work in any plain kit):
-  - title and closing cards (`ui-eyebrow`, `ui-title`, `ui-sub`, `ui-meta`, `ui-pill` rows), chapter cards
-    (`ui-chapter`, the amber numbered badge) and concept diagrams (`ui-card`, `ui-file`, `ui-mono`, `ui-spark`,
-    `ui-lines`, `ui-tag`, `ui-chip` on a `d-grid`);
+- **Zema Global** and **Zema Global Navy** (its dark mode), the look of the Zema product walkthrough film in
+  Zema's own brand colours (zema.global): cobalt `#003edd` for the brand, deep navy for product chrome, mint
+  `#84ffc4` as the highlighter, a cool white (or deep navy) page with a faint dot grid. On the light page the
+  highlight colour scenes use for icons and borders is amber `#d97706` (mint is invisible on white); on navy
+  it is the mint. Headlines are Plus Jakarta Sans (Zema's own Lota Grotesque is a paid font Google doesn't
+  serve; this is its nearest free match), text Inter, identifiers JetBrains Mono. The frame is the large one at
+  the top (the AlgoInsight logo card top-left, the web address top-right) with a page border. Scenes in these
+  kits are built from the product walkthrough parts in `kit/ui.ts` (they work in any plain kit; one set of
+  tokens drives them all, so cards, shadows, radii and type agree):
+  - title and closing cards (`ui-eyebrow`, `ui-title`, `ui-sub`, `ui-meta`, `ui-rule`, `ui-pill` rows), chapter
+    cards (`ui-chapter`, the mint numbered badge) and concept diagrams (`ui-card` with `top`, `flat` and `ink`,
+    `ui-file`, `ui-mono`, `ui-spark`, `ui-lines`, `ui-tag`, `ui-chip`, `ui-stat`, `ui-list`, `ui-quote` on a
+    `d-grid`);
   - product screens drawn in HTML (`ui-app` with its navy top bar and sidebar, tabs, KPI cards, tables,
-    buttons, inputs, modals, toasts, steppers);
-  - the moves: `fx.spotlight` (greys the page and keeps one part bright), `fx.callout` (an ink note with an
-    amber leader to the part), `fx.cursor` (the pointer moving and clicking), `fx.press`, `fx.words` (a
-    headline word by word), with `fx.focus` zooming in.
+    buttons, inputs, modals, toasts, steppers), always a light screen as a real screenshot is;
+  - the moves: `fx.spotlight` (greys the page and keeps one part bright), `fx.callout` (an ink note with a
+    leader line to the part), `fx.cursor` (the pointer moving and clicking), `fx.press`, `fx.words` (a
+    headline word by word; `mask: true` rises each word out of a slot), with `fx.focus` zooming in;
+  - the editing moves: `fx.reveal` (a mask wipe), `fx.blurIn` (a focus pull), `fx.sweep` (a highlighter band
+    behind a `ui-key` phrase), `fx.underline`, `fx.shine` (one light sweep across a card or button) and
+    `fx.lowerThird` (a name strap bottom-left);
+  - the page changes made for them: `push` (the next step of the same idea), `blur` (a jump in time or
+    place), `through` (one level deeper) and `brand` (a panel in the accent sweeps across, for a chapter card),
+    beside `fade`.
 
 The kit you choose for a video stays: Claude builds every scene in it and changes it only when you ask for
 another kit or look. A built-in kit you never edited follows the built-in look when it changes in a new version.
@@ -876,10 +958,12 @@ Invoke-RestMethod "http://127.0.0.1:8765/api/jobs/$($job.id)"
 | `backend/motion/claude_code.py` | The same turn on Claude Code (the Claude Agent SDK): Motion's tools served in-process, web search for facts, your login. |
 | `backend/motion/voice.py` | Narration: the pronunciation table, cue positions, ElevenLabs with-timestamps (Pooja, Eleven v4), cue times, the narration track. |
 | `frontend/src/motion/player/paper.ts` | The paper look: the frame, torn labels, components, tear and turn, the end screen, the fx entrances and their sounds. |
+| `frontend/src/motion/player/kitEndScreen.ts` | The end screen for a kit with the large frame (the Zema kits): the kit's logo card, cards, highlighter, buttons, web-address card and page border, wide and tall. |
 | `frontend/src/motion/player/frame.ts` | The frame in the other kits: the kit's logo bottom-left and its web address bottom-right, as pills in the kit's colours (at the top in 9:16). |
-| `frontend/src/motion/player/kit/` | The explainer kit: `types.ts` (what a module gets and gives back), `index.ts` (the modules, and the load, prepare, make, finish, ready and sync steps the runtime calls), and one module per part: `icons.ts` (icons and logos), `sketch.ts` (the Excalidraw look), `excalidraw.ts` (the user's drawings), `ds.ts` (coding visuals and the terminal), `sequence.ts`, `cast.ts` and `toon.ts` (people: our own cartoon rig) and `broll.ts` (clips kept at the scene time; an export frame waits for its clip). |
+| `frontend/src/motion/player/kit/` | The explainer kit: `types.ts` (what a module gets and gives back), `index.ts` (the modules, and the load, prepare, make, finish, ready and sync steps the runtime calls), and one module per part: `icons.ts` (icons and logos), `sketch.ts` (the Excalidraw look), `excalidraw.ts` (the user's drawings and the shape library), `ds.ts` (coding visuals and the terminal), `sequence.ts`, `cast.ts` and `toon.ts` (people: our own cartoon rig) and `broll.ts` (clips kept at the scene time; an export frame waits for its clip). |
 | `frontend/scripts/build-kit-icons.mjs` | Writes the kit's icons and logo index into `public/assets/motion/kit` from the Lucide package and the films' logo library (its header says how to run it). |
-| `backend/motion/kitdata.py` | The kit as the backend reads it: find_icons, the checks for icon, logo and person names, and the cast list in the system prompt. |
+| `frontend/scripts/build-kit-shapes.mjs` | Writes the shape library (`kit/shapes/shapes.json`, with its SOURCES.md and the MIT licence) from eight public Excalidraw libraries at a pinned commit, and the same file for AlgoInsight's Film Studio. |
+| `backend/motion/kitdata.py` | The kit as the backend reads it: find_icons, the checks for icon, logo, shape and person names, and the cast list in the system prompt. |
 | `backend/motion/broll.py` | B-roll: clip conversion (a background worker), the Pexels and Pixabay search and import, and the credits. |
 | `backend/motion/render.py` | Headless Edge/Chrome through Playwright: one frame with a layout report (for Claude's checks and posters), and the MP4 export (per-scene H.264, content-hash cache, concat, soundtrack). |
 | `backend/motion/brand.py`, `hub.py`, `jobs.py`, `api.py` | Brand kit from a website; the chat log and live updates; the export queue (several videos at once, each on a renderer lane of its own); the HTTP routes. |
@@ -902,7 +986,10 @@ Invoke-RestMethod "http://127.0.0.1:8765/api/jobs/$($job.id)"
 | `MOTION_DATA_DIR` | `motion-data` next to `backend` | Where Motion keeps its videos and brand kits |
 | `MOTION_BROWSER_CHANNEL` | `msedge`, then `chrome` | Which installed browser renders Motion's frames |
 | `MOTION_RENDER_PAGES` | `3` | Browser pages that render scenes at the same time during an export (one export alone) |
+| `MOTION_TURNS` | `3` | Videos Claude works on at the same time (1 to 6); a message to one more is turned away until one finishes |
 | `MOTION_EXPORTS` | `2` | Videos that export at the same time (1 to 4), each in its own background browser |
+| `MOTION_SITE_URL` | `https://algoinsight.io` | The website the YouTube descriptions, blog posts and WhatsApp posts link to |
+| `MOTION_YOUTUBE_CHANNEL` | `@AlgoInsight_io` | The YouTube channel's handle, shown on the Instagram story |
 | `MOTION_PAGE_BUDGET` | `4` | Capture pages shared by exports running together (each gets its share) |
 | `TRANSCRIBE_PARALLEL` | `2` | Videos in speech-to-text at the same time (1 to 4), sharing one Whisper model |
 | `WHISPER_THREADS` | `4` | CPU threads for each video's speech-to-text |

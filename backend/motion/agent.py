@@ -26,10 +26,11 @@ import anthropic
 from . import brand as br
 from . import broll as bl
 from . import kitdata
+from . import publishing as pb
 from . import render as rd
 from . import voice as vc
 from .hub import Hub
-from .jobs import Exports, thumbnail_image
+from .jobs import Exports, _env_int, thumbnail_image
 from .prompts import ALL_TOOLS, SYSTEM_PROMPT, TOOL_LABELS
 from .store import (
     CLOSING_KINDS,
@@ -56,8 +57,10 @@ EFFORTS = ("low", "medium", "high", "xhigh")
 DEFAULT_EFFORT = os.environ.get("MOTION_EFFORT") if os.environ.get("MOTION_EFFORT") in EFFORTS else "high"
 MAX_STEPS = 250  # API calls per turn (a 30 minute video is about 80 scenes, each written, checked and fixed)
 MAX_NUDGES = 30  # times one turn sends Claude back to an unfinished build
-MAX_ACTIVE_TURNS = 2  # turns running at once across all videos
-MUTATING = {"write_storyboard", "write_script", "set_pronunciations", "write_scene", "patch_scene", "set_props", "update_timeline", "save_brand_kit", "use_brand_kit", "import_asset", "write_thumbnail", "write_details", "import_broll"}
+# Claude turns running at once across all videos (each video still runs one turn at a time). Raised from 2 to 3
+# on 2026-12-01; each turn is its own Claude session, so more at once uses the plan's limits faster.
+MAX_ACTIVE_TURNS = _env_int("MOTION_TURNS", 3, 1, 6)
+MUTATING = {"write_storyboard", "write_script", "set_pronunciations", "write_scene", "patch_scene", "set_props", "update_timeline", "save_brand_kit", "use_brand_kit", "import_asset", "write_thumbnail", "write_details", "write_blog", "import_broll"}
 ENGINES = ("claude-code", "api")
 TIMESTAMP_RE = re.compile(r"(?<![\d:])(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:[.,]\d{1,3})?(?![\d:])")
 TEXT_DOC_EXT = {".txt", ".md", ".csv", ".json", ".srt", ".vtt"}
@@ -168,7 +171,7 @@ class Agent:
         if not text and not choice and not req.get("attachments") and not req.get("comment"):
             raise StoreError("Write a message first.")
         if not self._slots.acquire(blocking=False):
-            raise StoreError("Claude is already working on two other videos. Try again when one finishes.", 429)
+            raise StoreError(f"Claude is already working on {MAX_ACTIVE_TURNS} other videos. Try again when one finishes.", 429)
         with self._lock:
             if pid in self._turns:
                 self._slots.release()
@@ -921,6 +924,19 @@ class Agent:
                 text += "\nWorth fixing:\n- " + "\n- ".join(warnings)
             return text, "Wrote the " + " and ".join(done) + " details"
 
+        if name == "write_blog":
+            fields = {k: a[k] for k in pb.BLOG_FIELDS if k in a}
+            if not fields:
+                raise StoreError("INVALID_INPUT: give the blog post's fields (title, slug, metaTitle, metaDescription, excerpt, category, tags, markdown).")
+            p, warnings = s.write_blog(pid, fields, bool(a.get("replace")))
+            self._changed(pid, p)
+            blog = (p.get("details") or {}).get("blog") or {}
+            words = len((blog.get("markdown") or "").split())
+            text = f"Saved the blog post ({words} words). It goes up at {pb.article_url(blog) or 'its address once it has a text'}; the YouTube description links there. The user sees it in Details, Blog."
+            if warnings:
+                text += "\nWorth fixing:\n- " + "\n- ".join(warnings)
+            return text, "Wrote the blog post"
+
         if name == "read_doc":
             name_ = self._str(a, "name")
             return s.read_doc(pid, name_ if name_.endswith(".md") else name_ + ".md"), f"Read {name_}"
@@ -1007,6 +1023,17 @@ class Agent:
                 {"type": "text", "text": _diag_text(sid, at, diag)},
             ], f"Checked scene {sid} at {_fmt_seconds(at)}"
 
+        if name == "read_series_thumbnail":
+            got = s.series_thumbnail(pid)
+            if not got:
+                return "No other episode of this video's YouTube playlist has a thumbnail yet: design the series' first one (see The thumbnail).", "No series thumbnail yet"
+            return (
+                f'The series thumbnail, from episode {got["episode"]} "{got["title"]}". Copy its design exactly: change only the episode number, '
+                f"the topic, the diagram (this video's own components) and the hook, then call write_thumbnail.\n"
+                f"props: {json.dumps(got['props'], ensure_ascii=False)}\n\n{got['html']}",
+                f'Read episode {got["episode"]}\'s thumbnail',
+            )
+
         if name == "write_thumbnail":
             # saved like a scene, then photographed at once: Claude sees the 1280 x 720 picture and its report
             html = self._str(a, "html")
@@ -1022,7 +1049,9 @@ class Agent:
             (frames / fname).write_bytes(img)  # the chat keeps this version's picture even after the next change
             self.hub.add(pid, {"kind": "frame", "sceneId": "thumbnail", "at": rd.THUMBNAIL_AT, "url": f"/api/motion/projects/{pid}/frames/{fname}", "issues": _issue_count(diag or {})})
             text = _diag_text(
-                "thumbnail", rd.THUMBNAIL_AT, diag or {}, head=f"Thumbnail saved (rev {rev}). The first image is the thumbnail at YouTube's 1280 x 720.", max_words=THUMBNAIL_WORDS
+                "thumbnail", rd.THUMBNAIL_AT, diag or {}, head=f"Thumbnail saved (rev {rev}). The first image is the thumbnail at YouTube's 1280 x 720.",
+                # a series design's count takes in its band, logo and diagram labels: the save's own check has its limit
+                max_words=40 if "data-diagram" in html else THUMBNAIL_WORDS,
             )
             # where it has to work: the feed, at 360 x 202, on the white and the dark page, with a colour check
             content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.standard_b64encode(img).decode()}}]
@@ -1053,7 +1082,15 @@ class Agent:
             if found["logos"]:
                 lines.append("Logos (data-logo):")
                 lines += [f"- {n}: {label}" for n, label in found["logos"]]
-            return "\n".join(lines) or "Nothing matches: try a broader word (storage, network, message).", f"Found {len(found['icons'])} icons, {len(found['logos'])} logos"
+            shapes = found.get("shapes") or []
+            if shapes:
+                # each shape's words in the order data-texts sets them; a line break inside one shows as \n
+                lines.append('Shapes (<div class="x-draw" data-shape="id">, drawn as Excalidraw draws them; their words in data-texts order):')
+                lines += [
+                    f"- {sid}: {nm} | " + ("words: " + " | ".join(t.replace("\n", "\\n") for t in texts) if texts else "no words")
+                    for sid, nm, texts in shapes
+                ]
+            return "\n".join(lines) or "Nothing matches: try a broader word (storage, network, message).", f"Found {len(found['icons'])} icons, {len(found['logos'])} logos, {len(shapes)} shapes"
 
         if name == "list_assets":
             # the references (screenshots of the source) are left out: view_references shows them
@@ -1135,7 +1172,7 @@ class Agent:
 
         if name == "save_brand_kit":
             self._kit_guard(pid, None)
-            data = {k: a.get(k) for k in ("name", "palette", "extras", "fonts", "radius", "motion", "background", "style", "endCard") if a.get(k) is not None}
+            data = {k: a.get(k) for k in ("name", "palette", "extras", "fonts", "radius", "motion", "background", "style", "frame", "endCard") if a.get(k) is not None}
             kit = s.create_kit(data, a.get("baseKitId") if isinstance(a.get("baseKitId"), str) else None)
             note = ""
             try:

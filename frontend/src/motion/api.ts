@@ -173,6 +173,10 @@ export const motionApi = {
   details: (id: string) => call<DetailsView>(`/projects/${id}/details`),
   /** every YouTube and Udemy field in one Markdown file */
   detailsMdUrl: (id: string) => `${BASE}/projects/${id}/details.md`,
+  /** the blog post as the website imports it (blog-<slug>.md) */
+  blogMdUrl: (id: string) => `${BASE}/projects/${id}/blog.md`,
+  /** the Instagram story picture; `v` changes when what it shows changes, so the browser fetches it again */
+  storyUrl: (id: string, v: string | number, download = false) => `${BASE}/projects/${id}/story.jpg?v=${encodeURIComponent(String(v))}${download ? "&download=1" : ""}`,
   /** an exported MP4's link for downloading: the server marks the video downloaded when it is fetched this way */
   downloadMp4Url: (url: string) => `${url}${url.includes("?") ? "&" : "?"}download=1`,
 

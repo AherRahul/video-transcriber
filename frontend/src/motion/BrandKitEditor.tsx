@@ -31,6 +31,7 @@ const BLANK: Omit<BrandKit, "id"> = {
   motion: "snappy",
   background: "",
   style: "",
+  frame: { position: "bottom", size: "compact", border: false },
   endCard: { enabled: false, headline: "", cta: "", url: "" },
 };
 
@@ -54,6 +55,7 @@ export default function BrandKitEditor({ kit, copyFrom, onClose, onSaved }: Prop
     motion: start.motion,
     background: start.background ?? "",
     style: start.style ?? "",
+    frame: { position: "bottom", size: "compact", border: false, ...start.frame },
     endCard: { ...start.endCard },
   });
   const [url, setUrl] = useState("");
@@ -238,6 +240,35 @@ export default function BrandKitEditor({ kit, copyFrom, onClose, onSaved }: Prop
                 <option value="snappy">Snappy: quick and crisp</option>
                 <option value="smooth">Smooth: slower and softer</option>
               </select>
+            </label>
+            {/* the logo and web address over every page, and the page border (plain kits; the paper look has its own frame) */}
+            <label className="mo-field" htmlFor="kit-frame">
+              <span className="label">Logo and web address</span>
+              <select
+                id="kit-frame"
+                value={`${form.frame?.position ?? "bottom"}-${form.frame?.size ?? "compact"}`}
+                onChange={(e) => {
+                  const [position, size] = e.target.value.split("-") as [NonNullable<BrandKit["frame"]>["position"], NonNullable<BrandKit["frame"]>["size"]];
+                  set("frame", { border: false, ...form.frame, position, size });
+                }}
+              >
+                <option value="bottom-compact">Bottom, small pills</option>
+                <option value="top-compact">Top, small pills</option>
+                <option value="top-large">Top, large cards</option>
+                <option value="bottom-large">Bottom, large cards</option>
+              </select>
+            </label>
+            <label className="mo-field" htmlFor="kit-border">
+              <span className="label">Page border</span>
+              <span>
+                <input
+                  id="kit-border"
+                  type="checkbox"
+                  checked={!!form.frame?.border}
+                  onChange={(e) => set("frame", { position: "bottom", size: "compact", ...form.frame, border: e.target.checked })}
+                />{" "}
+                A border round every page
+              </span>
             </label>
 
             <div className="mo-field wide">
